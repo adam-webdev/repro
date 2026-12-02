@@ -42,7 +42,7 @@ class DailySupervisorFormTest extends TestCase
     private function check(array $overrides = []): array
     {
         return array_merge([
-            'machine_id' => $this->machine->id, 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
+            'check_time' => '10:00', 'machine_id' => $this->machine->id, 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
             'd1' => 10, 'd2' => 10, 'd3' => 10, 'd4' => 10, 'thickness_mm' => 1.3, 'ib_height_mm' => 0.2, 'p1' => 862, 'p2' => 862, 'p3' => 862,
             'jig_option_ids' => [FormOption::where('group', 'jig')->value('id')], 'visual_option_id' => FormOption::where('group', 'visual')->value('id'),
             'compliance_option_ids' => [$this->apd->id], 'actual_cutting' => 100, 'problem' => 'Tidak ada',
@@ -89,19 +89,16 @@ class DailySupervisorFormTest extends TestCase
         $date = now()->subDay()->toDateString();
         $photo = $this->photo($karuA);
 
-        // jam cek = jam saat disimpan
-        $this->travelTo(now()->setTime(10, 0));
+        // jam cek diisi karu (default jam sekarang di form, bisa diubah)
         $this->actingAs($karuA)->postJson('/forms/evaluasi', ['form_date' => $date, 'shift' => 1, 'area_id' => $area->id, 'checks' => [
             $this->check(['problem' => 'Cek pagi', 'attachments' => [$photo]]),
-            $this->check(['problem' => 'Cek siang']),
+            $this->check(['check_time' => '13:00', 'problem' => 'Cek siang']),
         ]])->assertOk()->assertJsonPath('redirect', route('forms.evaluation.area', [$date, $area->id]));
-        $this->travelTo(now()->setTime(1, 30));
         $this->actingAs($karuB)->postJson('/forms/evaluasi', ['form_date' => $date, 'shift' => 2, 'area_id' => $area->id, 'checks' => [
-            $this->check(['problem' => 'Cek lewat tengah malam']),
+            $this->check(['check_time' => '01:30', 'problem' => 'Cek lewat tengah malam']),
         ]])->assertOk();
-        $this->travelTo(now()->setTime(19, 0));
         $this->actingAs($karuB)->postJson('/forms/evaluasi', ['form_date' => $date, 'shift' => 2, 'area_id' => $area->id, 'checks' => [
-            $this->check(['problem' => 'Cek malam']),
+            $this->check(['check_time' => '19:00', 'problem' => 'Cek malam']),
         ]])->assertOk();
 
         $this->actingAs($karuB)->get('/forms/evaluasi')->assertOk()
@@ -109,7 +106,9 @@ class DailySupervisorFormTest extends TestCase
         $this->actingAs($karuB)->get(route('forms.evaluation.day', $date))->assertOk()
             ->assertSee('Area 01')->assertSee('Area 02')->assertSee('Belum ada pengecekan')
             ->assertSee(route('forms.evaluation.area', [$date, $area->id]))
-            ->assertDontSee('Karu Pagi')->assertSee('Repair')->assertSee('Packing')->assertSee('Segera hadir');
+            ->assertDontSee('Karu Pagi')->assertDontSee('Segera hadir')
+            ->assertSee(route('forms.packing.sheet', ['packing', $date]))->assertSee(route('forms.packing.sheet', ['repair', $date]))
+            ->assertDontSee(route('forms.packing.sheet', ['packing', $date, 'eksisting']));
 
         // satu lembar gabungan, urut shift lalu jam (01:30 shift 2 setelah 19:00)
         $this->actingAs($karuB)->get(route('forms.evaluation.area', [$date, $area->id]))->assertOk()
@@ -131,6 +130,30 @@ class DailySupervisorFormTest extends TestCase
         $this->assertStringContainsString('Foto: '.route('attachments.show', $photo), $ws->getCell('P11')->getValue());
         $this->assertStringContainsString('Cek lewat tengah malam', $ws->getCell('P17')->getValue());
         $this->assertSame('01:30 ✓', $ws->getCell('A17')->getFormattedValue(), 'visual OK: centang hijau di samping jam');
+    }
+
+    public function test_editing_keeps_check_ids_photos_and_removes_only_dropped_checks(): void
+    {
+        $karu = $this->karu('Karu Satu');
+        $photo = $this->photo($karu);
+        $payload = fn (array $checks) => ['form_date' => now()->toDateString(), 'shift' => 1, 'checks' => $checks];
+        $this->actingAs($karu)->postJson('/forms/evaluasi', $payload([
+            $this->check(['problem' => 'Satu', 'attachments' => [$photo]]), $this->check(['problem' => 'Dua']), $this->check(['problem' => 'Tiga']),
+        ]))->assertOk();
+        $form = EvaluationForm::sole();
+        [$first, $second, $third] = $form->checks->pluck('id')->all();
+
+        $this->actingAs($karu)->putJson("/forms/evaluasi/{$form->id}", $payload([
+            $this->check(['id' => $first, 'problem' => 'Satu diubah', 'attachments' => [$photo]]),
+            $this->check(['id' => $third, 'problem' => 'Tiga']),
+            $this->check(['problem' => 'Baru']),
+        ]))->assertOk();
+
+        $checks = $form->checks()->get();
+        $this->assertSame([$first, $third], $checks->take(2)->pluck('id')->all(), 'id pengecekan lama tetap');
+        $this->assertNotContains($second, $checks->pluck('id'), 'pengecekan yang dibuang dihapus');
+        $this->assertSame(['Satu diubah', 'Tiga', 'Baru'], $checks->pluck('problem')->all());
+        $this->assertSame($first, Attachment::find($photo)->attachable_id, 'foto tetap menempel di pengecekan yang sama');
     }
 
     public function test_karu_deletes_only_their_own_check(): void

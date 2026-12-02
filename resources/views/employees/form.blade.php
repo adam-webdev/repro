@@ -10,7 +10,7 @@
 @endphp
 <div class="max-w-3xl mx-auto space-y-4">
     <form method="POST" action="{{ $isEdit ? route('employees.update', $employee) : route('employees.store') }}" class="space-y-4"
-          x-data="{ account: {{ $user || old('create_account') ? 'true' : 'false' }}, role: '{{ old('role', $user?->role ?? 'karu') }}', substitute: {{ old('is_substitute', $user?->is_substitute) ? 'true' : 'false' }} }">
+          x-data="{ account: {{ $user || old('create_account') ? 'true' : 'false' }}, role: @js(old('role', $user?->role ?? 'karu')), substitute: {{ old('is_substitute', $user?->is_substitute) ? 'true' : 'false' }} }">
         @csrf
         @if ($isEdit) @method('PUT') @endif
 
@@ -105,7 +105,7 @@
     </form>
 
     @if ($isEdit && ! $employee->trashed() && $user?->id !== auth()->id())
-        <form method="POST" action="{{ route('employees.destroy', $employee) }}" x-data @submit="if (!confirm('Hapus {{ $employee->name }}? Akun dinonaktifkan, riwayat tetap tersimpan.')) $event.preventDefault()">
+        <form method="POST" action="{{ route('employees.destroy', $employee) }}" x-data data-confirm="Hapus {{ $employee->name }}? Akun dinonaktifkan, riwayat tetap tersimpan." @submit="if (!confirm($el.dataset.confirm)) $event.preventDefault()">
             @csrf @method('DELETE')
             <button class="btn btn-danger">Hapus karyawan</button>
         </form>

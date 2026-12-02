@@ -183,9 +183,81 @@ class AccessAndFormsTest extends TestCase
         $this->assertDatabaseCount('production_form_items', 1);
     }
 
+    public function test_production_form_rejects_bad_pro_zero_std_output_wrong_machine_type_and_double_input(): void
+    {
+        $karu = $this->makeUser('karu');
+        $exs = Machine::create(['code' => 'EXSW-501', 'type' => 'EXSW']);
+        $other = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
+        $dtLaser = FormOption::create(['group' => 'dt', 'machine_type' => 'laser', 'label' => 'Ganti Gas']);
+        $item = fn (array $o = []) => array_merge([
+            'machine_type' => 'exs', 'machine_id' => $exs->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 100,
+            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000,
+        ], $o);
+        $payload = fn (array $items) => ['form_date' => now()->subDay()->toDateString(), 'shift' => 1, 'items' => $items];
+
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item(['order_no' => "99'01<b>", 'std_output' => 0])]))->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.order_no' => 'No. PRO hanya boleh berisi angka.', 'items.0.std_output' => 'Std output harus lebih dari 0.']);
+
+        // jenis mesin dari data mesin: isian "laser" untuk mesin EXS diabaikan, sehingga opsi DT laser ditolak
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item(['machine_type' => 'laser', 'problems' => [['kind' => 'dt', 'option_id' => $dtLaser->id, 'minutes' => 5]]])]))
+            ->assertStatus(422)->assertJsonValidationErrors('items.0.problems.0.option_id');
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item(['machine_type' => 'laser'])]))->assertOk();
+        $form = ProductionForm::sole();
+        $this->assertSame('exs', $form->items->first()->machine_type);
+
+        // input dobel: baris kembar di satu form & form lain di tanggal + shift yang sama ditolak; mesin lain / edit form sendiri boleh
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item(['machine_id' => $other->id]), $item(['machine_id' => $other->id])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['items.1.order_no' => 'Mesin CUTP-501 dengan PRO 408894 sudah ada di baris #1 form ini.']);
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item()]))
+            ->assertStatus(422)->assertJsonValidationErrors(['items.0.order_no' => 'Mesin EXSW-501 PRO 408894 shift 1 tanggal ini sudah diinput oleh '.$karu->name.'. Edit form yang sudah ada, jangan input ulang.']);
+        $this->actingAs($karu)->postJson('/forms/produksi', ['shift' => 2] + $payload([$item()]))->assertOk();
+        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload([$item(['ok_qty' => 900])]))->assertOk();
+
+        // data lama dengan std output 0 tidak membuat halaman detail error
+        $form->items()->update(['std_output' => 0]);
+        $this->actingAs($karu)->get("/forms/produksi/{$form->id}")->assertOk();
+    }
+
+    public function test_karu_deletes_several_production_forms_and_returns_to_the_filtered_list(): void
+    {
+        $karu = $this->makeUser('karu');
+        $other = $this->makeUser('karu');
+        $form = function (User $u, string $date): ProductionForm {
+            $form = ProductionForm::create(['form_date' => $date, 'shift' => 1, 'user_id' => $u->id, 'created_by' => $u->id]);
+            DB::table('production_forms')->where('id', $form->id)->update(['form_date' => $date]); // kolom DATE seperti di MySQL
+
+            return $form;
+        };
+        $first = $form($karu, '2026-11-21');
+        $second = $form($karu, '2026-11-21');
+        $kept = $form($karu, '2026-11-22');
+        $foreign = $form($other, '2026-11-21');
+        $filtered = route('forms.production.index', ['from' => '2026-11-21', 'to' => '2026-11-21', 'shift' => 1]);
+
+        $this->actingAs($karu)->get($filtered)->assertOk()->assertSee(route('forms.production.destroy-many'));
+
+        // form milik karu lain tidak ikut terhapus
+        $this->actingAs($karu)->post(route('forms.production.destroy-many'), ['ids' => [$first->id, $foreign->id]])->assertForbidden();
+        $this->assertNotSoftDeleted($first);
+
+        $this->actingAs($karu)->post(route('forms.production.destroy-many'), ['ids' => [], 'from' => '2026-11-21'])
+            ->assertSessionHasErrors('ids');
+
+        $this->actingAs($karu)->post(route('forms.production.destroy-many'), [
+            'ids' => [$first->id, $second->id], 'from' => '2026-11-21', 'to' => '2026-11-21', 'shift' => 1,
+        ])->assertRedirect($filtered)->assertSessionHas('success', '2 form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+        $this->assertSoftDeleted($first);
+        $this->assertSoftDeleted($second);
+        $this->assertNotSoftDeleted($kept);
+        $this->assertSame(2, ActivityLog::where('action', 'delete')->count());
+
+        // hapus satu dari daftar juga kembali ke filter yang sama
+        $this->actingAs($karu)->delete(route('forms.production.destroy', $kept), ['from' => '2026-11-22', 'to' => '2026-11-22'])
+            ->assertRedirect(route('forms.production.index', ['from' => '2026-11-22', 'to' => '2026-11-22']));
+    }
+
     public function test_evaluation_form_with_multiple_checks(): void
     {
-        $this->travelTo(now()->setTime(15, 0)); // karu menyimpan jam 3 sore WIB
         $karu = $this->makeUser('karu');
         $m = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
         $visualNg = FormOption::create(['group' => 'visual', 'label' => 'NG']);
@@ -197,7 +269,7 @@ class AccessAndFormsTest extends TestCase
 
         // Form Daily Supervisor: kolom wajib diisi, kecuali foto (opsional); planning pindah ke Form Rekapan
         $full = fn (array $c = []) => array_merge([
-            'machine_id' => $m->id, 'customer' => 'PT. RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
+            'check_time' => '15:00', 'machine_id' => $m->id, 'customer' => 'PT. RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
             'd1' => '10,02', 'd2' => 10.01, 'd3' => 10, 'd4' => 10.02,
             'thickness_mm' => 1.3, 'ib_height_mm' => '-0,2', 'p1' => '28,12', 'p2' => '28,1', 'p3' => 28,
             'jig_option_ids' => [$jigIn->id, $jigLength->id], 'jig_sizes' => [$jigIn->id => 'Ø12'], 'visual_option_id' => $visualNg->id,
@@ -207,9 +279,9 @@ class AccessAndFormsTest extends TestCase
             'form_date' => now()->toDateString(), 'shift' => 1,
             'checks' => [['machine_id' => $m->id]],
         ])->assertStatus(422)->assertJsonValidationErrors([
-            'checks.0.customer', 'checks.0.dimension', 'checks.0.d1',
-            'checks.0.p1', 'checks.0.p2', 'checks.0.p3', 'checks.0.actual_cutting', 'checks.0.problem',
-        ])->assertJsonMissingValidationErrors(['checks.0.check_time', 'checks.0.planned_start', 'checks.0.planned_qty', 'checks.0.attachments']);
+            'checks.0.check_time', 'checks.0.customer', 'checks.0.dimension', 'checks.0.d1',
+            'checks.0.p1', 'checks.0.actual_cutting', 'checks.0.problem',
+        ])->assertJsonMissingValidationErrors(['checks.0.p2', 'checks.0.p3', 'checks.0.planned_start', 'checks.0.planned_qty', 'checks.0.attachments']);
         // maksimal 2 angka di belakang koma; JIG In wajib disertai ukuran jig
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
             'form_date' => now()->toDateString(), 'shift' => 1,
@@ -228,19 +300,18 @@ class AccessAndFormsTest extends TestCase
             'form_date' => now()->toDateString(), 'shift' => 1,
             'checks' => [
                 $full(),
-                $full(['check_time' => '01:00', 'jig_option_ids' => [], 'jig_other' => 'JIG khusus', 'problem' => 'Burry', 'compliance_option_ids' => [$apd->id], 'attachments' => []]),
+                $full(['check_time' => '17:00', 'p2' => null, 'p3' => null, 'jig_option_ids' => [], 'jig_other' => 'JIG khusus', 'problem' => 'Burry', 'compliance_option_ids' => [$apd->id], 'attachments' => []]),
             ],
         ])->assertOk();
 
-        // jam cek diambil dari jam simpan (WIB), bukan dari isian; angka berkoma & IB minus tersimpan
+        // jam cek sesuai isian karu (boleh diubah dari jam sekarang); angka berkoma & IB minus tersimpan
         $first = EvaluationCheck::where('seq', 1)->firstOrFail();
-        $this->assertSame('Asia/Jakarta', now()->getTimezone()->getName());
-        $this->assertSame(['15:00', '15:00'], EvaluationCheck::orderBy('seq')->pluck('check_time')->map(fn ($t) => substr($t, 0, 5))->all());
+        $this->assertSame(['15:00', '17:00'], EvaluationCheck::orderBy('seq')->pluck('check_time')->map(fn ($t) => substr($t, 0, 5))->all());
         $this->assertEquals([10.02, -0.2, 28.12, 28.1, 28.0], [(float) $first->d1, (float) $first->ib_height_mm, (float) $first->p1, (float) $first->p2, (float) $first->p3]);
         $this->assertSame('JIG In (Ø12), JIG Panjang', $first->jigText());
 
         $this->assertDatabaseCount('evaluation_checks', 2);
-        $this->assertDatabaseHas('evaluation_checks', ['seq' => 2, 'jig_other' => 'JIG khusus']);
+        $this->assertDatabaseHas('evaluation_checks', ['seq' => 2, 'jig_other' => 'JIG khusus', 'p2' => null, 'p3' => null]);
         $this->assertDatabaseHas('customers', ['name' => 'RINNAI INDONESIA']);
         $this->assertDatabaseCount('evaluation_check_compliances', 3); // baris 1: APD + 5R, baris 2: APD
 

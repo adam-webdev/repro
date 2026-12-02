@@ -7,7 +7,7 @@
         <div class="min-w-0 flex-1">
             <div class="text-[12px]" style="color:var(--muted)">{{ $kind }}</div>
             <div class="text-[18px] font-semibold mt-0.5">{{ $form->form_date->translatedFormat('l, d F Y') }} · Shift {{ $form->shift }}</div>
-            <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">{{ $form->area?->name ?? 'Semua area' }}</div>
+            <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">{{ $areaLabel ?? ($form->area?->name ?? 'Semua area') }}</div>
         </div>
         <div class="flex flex-wrap gap-2" x-data>
             @if (isset($exportRoute) && auth()->user()->hasRole('produksi'))

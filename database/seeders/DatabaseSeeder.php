@@ -74,7 +74,7 @@ class DatabaseSeeder extends Seeder
         $put('dt', null, $opts['dt']['umum']);
         $put('dt', 'laser', $opts['dt']['laser']);
         $put('dt', 'exs', $opts['dt']['exs']);
-        foreach (['compliance', 'visual', 'jig'] as $g) {
+        foreach (['compliance', 'visual', 'jig', 'packaging', 'packing_type', 'packing_compliance', 'repair_compliance', 'repair_type', 'repair_tool', 'repair_department'] as $g) {
             $put($g, null, $opts[$g]);
         }
     }

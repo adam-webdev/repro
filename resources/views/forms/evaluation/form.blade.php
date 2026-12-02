@@ -5,6 +5,7 @@
         'config' => $config,
         'payload' => $payload,
         'today' => now()->toDateString(),
+        'shifts' => config('production.karu_shifts'),
         'action' => $form ? route('forms.evaluation.update', $form) : route('forms.evaluation.store'),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
@@ -13,7 +14,8 @@
     ];
     // Kolom ukur mengikuti lembar PDR/PP/13: OD (D1–D4), Tebal, Tinggi IB (boleh minus), Panjang (P1–P3).
     // Angka boleh diketik pakai koma, maksimal 2 angka di belakang koma.
-    $measures = [['d1', 'D1'], ['d2', 'D2'], ['d3', 'D3'], ['d4', 'D4'], ['thickness_mm', 'Tebal'], ['ib_height_mm', 'Tinggi IB'], ['p1', 'P1'], ['p2', 'P2'], ['p3', 'P3']];
+    // P2 & P3 opsional, kolom lain wajib (bertanda *).
+    $measures = [['d1', 'D1 *'], ['d2', 'D2 *'], ['d3', 'D3 *'], ['d4', 'D4 *'], ['thickness_mm', 'Tebal *'], ['ib_height_mm', 'Tinggi IB *'], ['p1', 'P1 *'], ['p2', 'P2'], ['p3', 'P3']];
 @endphp
 <div class="karu max-w-[1400px] mx-auto space-y-4" x-data="evaluationForm(@js($cfg))">
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Form Daily Supervisor Kepala Regu Area · PDR/PP/13 · diisi saat ada masalah atau sewaktu-waktu.</div>
@@ -22,16 +24,12 @@
         @include('forms._header', ['form' => $form, 'areas' => $areas])
     </div>
 
-    <datalist id="customers">
-        <template x-for="c in cfg.customers" :key="c"><option :value="c"></option></template>
-    </datalist>
-
     <div class="card overflow-hidden">
         <div class="card-pad !py-3 flex flex-wrap items-center justify-between gap-2 border-b" style="border-color:var(--border)">
             <div>
                 <div class="card-title">Detail pengecekan</div>
                 <div class="card-sub">Satu baris = satu jam cek / mesin. Centang yang sesuai, sama seperti di lembar kertas.</div>
-                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi otomatis saat disimpan (WIB). Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. Foto opsional, kecuali <b>Pengecekan visual pipa</b> dicentang (wajib foto atau link gambar). Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
+                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. Foto opsional, kecuali <b>Pengecekan visual pipa</b> dicentang (wajib foto atau link gambar). Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
             </div>
         </div>
 
@@ -48,24 +46,20 @@
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div class="min-w-0">
-                            <span class="label">Jam cek</span>
-                            <div class="input flex items-center gap-2" style="background:var(--surface-2)" title="Diisi otomatis saat disimpan (WIB)">
-                                <x-icon name="clock" :size="15" /><span class="font-medium tabular-nums" x-text="timeLabel(c)"></span>
-                            </div>
+                            <span class="label">Jam cek *</span>
+                            <input type="time" class="input tabular-nums" x-model="c.check_time" :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null">
+                            <span class="field-err" x-text="err(`checks.${i}.check_time`)"></span>
                         </div>
-                        <label class="block min-w-0">
+                        <div class="block min-w-0">
                             <span class="label">Mesin *</span>
-                            <select class="input" x-model="c.machine_id" :class="err(`checks.${i}.machine_id`) && 'is-invalid'" :data-error="err(`checks.${i}.machine_id`) ? 1 : null">
-                                <option value="">Pilih</option>
-                                <template x-for="m in machinesFor()" :key="m.id"><option :value="m.id" x-text="m.code" :selected="String(m.id) === String(c.machine_id)"></option></template>
-                            </select>
+                            @include('forms._machine_search', ['model' => 'c.machine_id', 'list' => 'machinesFor()', 'error' => '`checks.${i}.machine_id`'])
                             <span class="field-err" x-text="err(`checks.${i}.machine_id`)"></span>
-                        </label>
-                        <label class="block min-w-0 col-span-2 sm:col-span-1">
+                        </div>
+                        <div class="block min-w-0 col-span-2 sm:col-span-1">
                             <span class="label">Customer *</span>
-                            <input class="input" list="customers" x-model="c.customer" placeholder="Customer" :class="err(`checks.${i}.customer`) && 'is-invalid'" :data-error="err(`checks.${i}.customer`) ? 1 : null">
+                            @include('forms._customer_search', ['model' => 'c.customer', 'error' => '`checks.${i}.customer`'])
                             <span class="field-err" x-text="err(`checks.${i}.customer`)"></span>
-                        </label>
+                        </div>
                         <label class="block min-w-0 col-span-2 sm:col-span-1">
                             <span class="label">Size / dimensi *</span>
                             <input class="input" x-model="c.dimension" placeholder="Ø10 × 1,3 × 862" :class="err(`checks.${i}.dimension`) && 'is-invalid'" :data-error="err(`checks.${i}.dimension`) ? 1 : null">
@@ -73,7 +67,7 @@
                         </label>
                     </div>
                     <div>
-                        <div class="text-[12px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted)">Pengecekan aktual (mm) *</div>
+                        <div class="text-[12px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted)">Pengecekan aktual (mm)</div>
                         <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
                             @foreach ($measures as [$k, $l])
                                 <label class="block min-w-0">
@@ -115,10 +109,10 @@
             <table class="sheet">
                 <thead>
                     <tr>
-                        <th rowspan="2" class="sheet-sticky w-[84px]">Jam cek<br><span class="font-normal">(otomatis)</span></th>
+                        <th rowspan="2" class="sheet-sticky w-[124px]">Jam cek *<br><span class="font-normal">(WIB)</span></th>
                         <th rowspan="2" class="min-w-[124px]">Mesin *</th>
                         <th rowspan="2" class="min-w-[190px]">Customer &amp; dimensi *</th>
-                        <th colspan="{{ count($measures) }}" class="sheet-group">Pengecekan aktual (mm) *</th>
+                        <th colspan="{{ count($measures) }}" class="sheet-group">Pengecekan aktual (mm)</th>
                         <th rowspan="2" class="min-w-[170px]">Jig *<br><span class="font-normal">(boleh lebih dari 1)</span></th>
                         <th rowspan="2" class="min-w-[140px]">Visual *</th>
                         <th rowspan="2" class="w-[92px]">Actual cutting<br><span class="font-normal">(pcs) *</span></th>
@@ -139,27 +133,23 @@
                             {{-- jam cek + nomor baris (kolom ini tetap terlihat saat digeser) --}}
                             <td class="sheet-sticky">
                                 <div class="text-[11px] font-semibold mb-1" style="color:var(--muted)" x-text="'#' + (i + 1)"></div>
-                                <div class="font-semibold tabular-nums text-[13px]" x-text="timeLabel(c)" title="Diisi otomatis saat disimpan (WIB)"></div>
+                                <input type="time" class="input sheet-num w-[104px] !px-1.5" x-model="c.check_time" aria-label="Jam cek"
+                                       :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null" :title="err(`checks.${i}.check_time`)">
                             </td>
                             <td>
-                                <select class="input" x-model="c.machine_id" aria-label="Mesin"
-                                        :class="err(`checks.${i}.machine_id`) && 'is-invalid'" :data-error="err(`checks.${i}.machine_id`) ? 1 : null">
-                                    <option value="">Pilih</option>
-                                    <template x-for="m in machinesFor()" :key="m.id"><option :value="m.id" x-text="m.code" :selected="String(m.id) === String(c.machine_id)"></option></template>
-                                </select>
+                                @include('forms._machine_search', ['model' => 'c.machine_id', 'list' => 'machinesFor()', 'error' => '`checks.${i}.machine_id`'])
                                 <span class="field-err" x-text="err(`checks.${i}.machine_id`)"></span>
                             </td>
                             <td>
                                 <div class="space-y-1.5">
-                                    <label class="sheet-pre"><span>Cust</span><input class="input" list="customers" x-model="c.customer" placeholder="Customer"
-                                        :class="err(`checks.${i}.customer`) && 'is-invalid'" :data-error="err(`checks.${i}.customer`) ? 1 : null" :title="err(`checks.${i}.customer`)"></label>
+                                    <div class="sheet-pre"><span>Cust</span>@include('forms._customer_search', ['model' => 'c.customer', 'error' => '`checks.${i}.customer`'])</div>
                                     <label class="sheet-pre"><span>Size</span><input class="input" x-model="c.dimension" placeholder="Ø10 × 1,3 × 862"
                                         :class="err(`checks.${i}.dimension`) && 'is-invalid'" :data-error="err(`checks.${i}.dimension`) ? 1 : null" :title="err(`checks.${i}.dimension`)"></label>
                                 </div>
                             </td>
                             @foreach ($measures as [$k, $l])
                                 <td>
-                                    <input type="text" inputmode="{{ $k === 'ib_height_mm' ? 'text' : 'decimal' }}" class="input sheet-num w-[64px]" x-model="c.{{ $k }}" aria-label="{{ $l }}"
+                                    <input type="text" inputmode="{{ $k === 'ib_height_mm' ? 'text' : 'decimal' }}" class="input sheet-num w-[64px]" x-model="c.{{ $k }}" aria-label="{{ rtrim($l, ' *') }}"
                                            @input="c.{{ $k }} = cleanDecimal($event.target.value, {{ $k === 'ib_height_mm' ? 'true' : 'false' }}); $event.target.value = c.{{ $k }}"
                                            :class="err(`checks.${i}.{{ $k }}`) && 'is-invalid'" :data-error="err(`checks.${i}.{{ $k }}`) ? 1 : null"
                                            :title="err(`checks.${i}.{{ $k }}`)">
@@ -194,7 +184,7 @@
 
         <div class="card-pad !py-3 border-t" style="border-color:var(--border)">
             <button type="button" class="btn w-full sm:w-auto" style="border-style:dashed" @click="addCheck()"><x-icon name="plus" :size="16" />Tambah baris pengecekan</button>
-            <p class="text-[12px] mt-2" style="color:var(--muted)">Baris baru otomatis memakai mesin, customer &amp; size dari baris sebelumnya. Jam cek terisi otomatis saat disimpan (WIB).</p>
+            <p class="text-[12px] mt-2" style="color:var(--muted)">Baris baru otomatis memakai mesin, customer &amp; size dari baris sebelumnya. Jam cek terisi jam sekarang (WIB) dan bisa diubah.</p>
         </div>
     </div>
 

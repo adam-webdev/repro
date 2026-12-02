@@ -9,6 +9,8 @@ use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
 use App\Models\FormOption;
 use App\Models\Machine;
+use App\Models\PackingCheck;
+use App\Models\PackingForm;
 use App\Models\ProductionForm;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
@@ -17,7 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
-/** Simpan / ubah / hapus Form Rekapan (produksi) & Form Daily Supervisor (evaluasi), lengkap dengan audit trail. */
+/** Simpan / ubah / hapus Form Rekapan (produksi), Form Daily Supervisor (evaluasi) & Form Packing / Repair, lengkap dengan audit trail. */
 class KaruFormService
 {
     public static function canEdit(User $user, Model $form): bool
@@ -64,14 +66,15 @@ class KaruFormService
         $d = $this->validateHeader($request, $form) + $request->validate([
             'items' => 'required|array|min:1|max:40',
             'items.*.machine_id' => 'required|integer|exists:machines,id',
-            'items.*.machine_type' => ['required', Rule::in(array_keys(config('production.machine_types')))],
-            'items.*.order_no' => 'required|string|max:20',
+            // jenis mesin tidak dipercaya dari isian: selalu diambil dari kode mesinnya (lihat di bawah)
+            'items.*.machine_type' => ['nullable', Rule::in(array_keys(config('production.machine_types')))],
+            'items.*.order_no' => ['required', 'string', 'max:20', 'regex:/^\d+$/'],
             'items.*.dimension' => 'required|string|max:60',
             'items.*.planned_start' => 'required|date_format:H:i',
             'items.*.planned_qty' => 'required|integer|min:0|max:10000000',
             'items.*.working_minutes' => 'required|integer|min:0|max:1440',
             'items.*.cutting_minutes' => 'required|integer|min:0|max:1440',
-            'items.*.std_output' => 'required|numeric|min:0|max:100000',
+            'items.*.std_output' => 'required|numeric|gt:0|max:100000',
             'items.*.act_output' => 'required|numeric|min:0|max:100000',
             'items.*.ok_qty' => 'required|integer|min:0|max:10000000',
             'items.*.second_grade_qty' => 'nullable|integer|min:0|max:10000000',
@@ -87,9 +90,15 @@ class KaruFormService
             'items.*.attachments.*' => 'integer',
         ], $this->messages(), $this->attributes());
 
+        // jenis mesin dari data mesin (Laser / EXS / lainnya), bukan dari isian, supaya pilihan DT & laporan per jenis mesin benar
+        $machines = Machine::whereIn('id', collect($d['items'])->pluck('machine_id'))->get(['id', 'code'])->keyBy('id');
+        foreach ($d['items'] as $i => $it) {
+            $d['items'][$i]['machine_type'] = Machine::formType($machines[$it['machine_id']]->code);
+        }
+
         // aturan lanjutan: "Lainnya" wajib diketik; opsi harus sesuai jenis (Set Up / DT & jenis mesin)
         $valid = FormOption::get(['id', 'group', 'machine_type'])->keyBy('id');
-        $errors = [];
+        $errors = $this->duplicateProductionErrors($d, $form, $machines);
         foreach ($d['items'] as $i => $it) {
             if (($it['cutting_minutes'] ?? 0) > ($it['working_minutes'] ?? PHP_INT_MAX)) {
                 $errors["items.$i.cutting_minutes"] = 'Cutting time tidak boleh lebih besar dari waktu kerja.';
@@ -156,28 +165,68 @@ class KaruFormService
         });
     }
 
+    /**
+     * Cegah input dobel: mesin + No. PRO yang sama tidak boleh muncul dua kali dalam satu form,
+     * dan tidak boleh sudah ada di form rekapan lain (yang belum dihapus) pada tanggal & shift yang sama.
+     *
+     * @param  array<string, mixed>  $d
+     * @return array<string, string>
+     */
+    private function duplicateProductionErrors(array $d, ?ProductionForm $form, $machines): array
+    {
+        $errors = [];
+        $seen = [];
+        foreach ($d['items'] as $i => $it) {
+            $key = $it['machine_id'].'|'.trim($it['order_no']);
+            if (isset($seen[$key])) {
+                $errors["items.$i.order_no"] = 'Mesin '.$machines[$it['machine_id']]->code.' dengan PRO '.$it['order_no'].' sudah ada di baris #'.($seen[$key] + 1).' form ini.';
+            }
+            $seen[$key] ??= $i;
+        }
+
+        $existing = DB::table('production_form_items as i')
+            ->join('production_forms as f', 'f.id', '=', 'i.production_form_id')
+            ->leftJoin('users as u', 'u.id', '=', 'f.user_id')
+            ->whereNull('f.deleted_at')
+            ->whereDate('f.form_date', $d['form_date'])->where('f.shift', $d['shift'])
+            ->when($form?->exists, fn ($q) => $q->where('f.id', '!=', $form->id))
+            ->whereIn('i.machine_id', collect($d['items'])->pluck('machine_id'))
+            ->whereIn('i.order_no', collect($d['items'])->pluck('order_no')->map(fn ($v) => trim($v)))
+            ->get(['i.machine_id', 'i.order_no', 'u.name']);
+        foreach ($d['items'] as $i => $it) {
+            $hit = $existing->first(fn ($r) => (int) $r->machine_id === (int) $it['machine_id'] && $r->order_no === trim($it['order_no']));
+            if ($hit && ! isset($errors["items.$i.order_no"])) {
+                $errors["items.$i.order_no"] = 'Mesin '.$machines[$it['machine_id']]->code.' PRO '.$it['order_no'].' shift '.$d['shift']
+                    .' tanggal ini sudah diinput'.($hit->name ? ' oleh '.$hit->name : '').'. Edit form yang sudah ada, jangan input ulang.';
+            }
+        }
+
+        return $errors;
+    }
+
     // ------------------------------------------------------------------ Form Evaluasi
 
     public function saveEvaluation(Request $request, ?EvaluationForm $form = null): EvaluationForm
     {
         // Form Daily Supervisor: kolom wajib diisi kecuali foto (opsional). OD lama, panjang lama & planning (pindah ke Form Rekapan)
-        // tetap opsional supaya data lama tidak hilang saat diedit. Jam cek diisi otomatis saat disimpan (WIB).
+        // tetap opsional supaya data lama tidak hilang saat diedit. Jam cek wajib (di form terisi jam sekarang WIB, bisa diubah).
         $this->normalizeDecimals($request);
         $twoDecimals = 'regex:/^-?\d+(\.\d{1,2})?$/';
-        $dec = ['required', 'numeric', 'min:0', 'max:100000', $twoDecimals];
-        // panjang: P1–P3 wajib, kecuali data lama yang masih memakai satu kolom panjang
-        $length = ['required_without:checks.*.length_mm', 'nullable', 'numeric', 'min:0', 'max:100000', $twoDecimals];
+        $dec = ['required', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
+        // panjang: P1 wajib (kecuali data lama yang masih memakai satu kolom panjang), P2 & P3 opsional
+        $length = ['nullable', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
         $d = $this->validateHeader($request, $form) + $request->validate([
             'checks' => 'required|array|min:1|max:40',
             'checks.*.id' => 'nullable|integer',
+            'checks.*.check_time' => 'required|date_format:H:i',
             'checks.*.machine_id' => 'required|integer|exists:machines,id',
-            'checks.*.customer' => 'required|string|max:150',
+            'checks.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
             'checks.*.dimension' => 'required|string|max:60',
             'checks.*.planned_start' => 'nullable|date_format:H:i',
             'checks.*.od_mm' => 'nullable|numeric|min:0|max:100000', 'checks.*.d1' => $dec, 'checks.*.d2' => $dec, 'checks.*.d3' => $dec, 'checks.*.d4' => $dec,
             'checks.*.thickness_mm' => $dec,
             'checks.*.ib_height_mm' => ['required', 'numeric', 'min:-100000', 'max:100000', $twoDecimals], // Tinggi IB boleh minus
-            'checks.*.p1' => $length, 'checks.*.p2' => $length, 'checks.*.p3' => $length,
+            'checks.*.p1' => ['required_without:checks.*.length_mm', ...$length], 'checks.*.p2' => $length, 'checks.*.p3' => $length,
             'checks.*.length_mm' => 'nullable|numeric|min:0|max:100000',
             'checks.*.jig_option_ids' => 'nullable|array|max:20',
             'checks.*.jig_option_ids.*' => 'integer|exists:form_options,id',
@@ -204,6 +253,9 @@ class KaruFormService
         $jigSizeIds = FormOption::jigSizeIds();
         $errors = [];
         foreach ($d['checks'] as $i => $c) {
+            if ($msg = self::shiftTimeError((int) $d['shift'], $c['check_time'])) {
+                $errors["checks.$i.check_time"] = $msg;
+            }
             $visualId = $c['visual_option_id'] ?? null;
             if ($visualId && ($groups[$visualId] ?? null) !== 'visual') {
                 $errors["checks.$i.visual_option_id"] = 'Pilihan tidak valid.';
@@ -245,11 +297,8 @@ class KaruFormService
         }
 
         $before = $form?->snapshot();
-        // jam cek: pengecekan lama tetap memakai jamnya, pengecekan baru = jam saat disimpan (WIB)
-        $oldTimes = $form ? $form->checks()->pluck('check_time', 'id') : collect();
-        $now = now()->format('H:i:s');
 
-        return DB::transaction(function () use ($request, $form, $d, $before, $pipeOn, $jigSizeIds, $oldTimes, $now) {
+        return DB::transaction(function () use ($request, $form, $d, $before, $pipeOn, $jigSizeIds) {
             $user = $request->user();
             $form ??= new EvaluationForm(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
@@ -259,13 +308,17 @@ class KaruFormService
             $isNew = ! $form->exists;
             $form->save();
 
-            $this->detachOld($form->checks()->pluck('id'), 'evaluation_check');
-            $form->checks()->delete();
+            // pengecekan lama diperbarui di tempat (id tetap, link & riwayat stabil); yang dibuang dihapus, yang baru dibuat
+            $existing = $form->checks()->get()->keyBy('id');
+            $this->detachOld($existing->keys(), 'evaluation_check');
+            $keptIds = collect($d['checks'])->pluck('id')->filter()->map(fn ($id) => (int) $id)->intersect($existing->keys());
+            $form->checks()->whereNotIn('id', $keptIds)->delete();
             foreach (array_values($d['checks']) as $i => $c) {
                 $customerName = Customer::normalizeName($c['customer'] ?? null);
-                $check = $form->checks()->create([
+                $check = $existing->get((int) ($c['id'] ?? 0)) ?? $form->checks()->make();
+                $check->fill([
                     'seq' => $i + 1,
-                    'check_time' => $oldTimes->get($c['id'] ?? null) ?? $now,
+                    'check_time' => $c['check_time'],
                     'machine_id' => $c['machine_id'],
                     'customer_id' => $customerName ? Customer::firstOrCreate(['name' => $customerName])->id : null,
                     'dimension' => $c['dimension'] ?? null,
@@ -280,7 +333,7 @@ class KaruFormService
                     'actual_cutting' => $c['actual_cutting'] ?? null,
                     'planned_qty' => $c['planned_qty'] ?? null,
                     'problem' => $c['problem'] ?? null,
-                ]);
+                ])->save();
                 $check->compliances()->sync(array_unique($c['compliance_option_ids'] ?? []));
                 $check->jigs()->sync(collect($c['jig_option_ids'] ?? [])->map(fn ($id) => (int) $id)->unique()->mapWithKeys(fn ($id) => [
                     $id => ['size' => in_array($id, $jigSizeIds, true) ? (trim((string) ($c['jig_sizes'][$id] ?? '')) ?: null) : null],
@@ -295,6 +348,265 @@ class KaruFormService
             SummaryBuilder::bumpCache();
 
             return $form;
+        });
+    }
+
+    // ------------------------------------------------------------------ Form Packing / Repair
+
+    /** Opsi dropdown untuk Form Packing / Repair (dikirim ke Alpine). */
+    public function packingConfig(string $kind): array
+    {
+        $groups = ['packaging', 'packing_type', 'packing_compliance', 'repair_compliance', 'repair_type', 'repair_tool', 'repair_department'];
+        $opts = FormOption::where('is_active', true)->whereIn('group', $groups)->orderBy('sort')->get(['id', 'group', 'label']);
+        $complianceGroup = self::packingComplianceGroup($kind);
+
+        return [
+            'kind' => $kind,
+            'maxManpower' => PackingForm::MAX_MANPOWER[$kind],
+            'options' => $opts->groupBy('group')->map(fn ($g) => $g->map(fn ($o) => ['id' => $o->id, 'label' => $o->label])->values()),
+            'customers' => Customer::orderBy('name')->pluck('name'),
+            'complianceGroup' => $complianceGroup,
+            'visualPipeId' => FormOption::visualPipeId($complianceGroup),
+            'photoOptionIds' => $kind === 'repair' ? [] : FormOption::photoOptionalIds($complianceGroup),
+        ];
+    }
+
+    /**
+     * Jam cek harus berada di dalam jam shift (config production.karu_shifts), batas awal & akhir ikut dihitung.
+     * Shift malam melewati tengah malam (18:00–07:00). Null = sesuai.
+     */
+    public static function shiftTimeError(int $shift, string $time): ?string
+    {
+        $range = config('production.karu_shifts')[$shift] ?? null;
+        if (! $range) {
+            return null;
+        }
+        $toMinutes = fn (string $t) => (int) substr($t, 0, 2) * 60 + (int) substr($t, 3, 2);
+        [$t, $start, $end] = [$toMinutes($time), $toMinutes($range['start']), $toMinutes($range['end'])];
+        $inside = $start <= $end ? ($t >= $start && $t <= $end) : ($t >= $start || $t <= $end);
+
+        return $inside ? null : sprintf('Jam cek %s di luar jam Shift %d (%s–%s). Periksa jam atau shift.', substr($time, 0, 5), $shift, $range['start'], $range['end']);
+    }
+
+    /** Kontrol kepatuhan packing & repair punya daftar sendiri. */
+    public static function packingComplianceGroup(string $kind): string
+    {
+        return $kind === 'repair' ? 'repair_compliance' : 'packing_compliance';
+    }
+
+    /**
+     * Simpan Form Packing / Repair. Jam cek diisi karu (otomatis terisi jam sekarang, bisa diubah).
+     * Packing: 1 MP, jenis & kondisi packaging (OK / NG) dan jenis packing wajib, Tinggi IB boleh kosong ("-"),
+     *          foto Validasi awal ST / Periodikal cek opsional.
+     * Repair: 1–6 MP, tanpa jenis packaging / jenis packing / Tinggi IB; No. NCR opsional; jenis problem / defect,
+     *         alat bantu (pilih dari daftar atau ketik sendiri) dan requesting departemen wajib.
+     */
+    public function savePacking(Request $request, string $kind, ?PackingForm $form = null): PackingForm
+    {
+        $this->normalizeDecimals($request);
+        $isRepair = $kind === 'repair';
+        $twoDecimals = 'regex:/^-?\d+(\.\d{1,2})?$/';
+        $dec = ['required', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
+        $d = $this->validateHeader($request, $form, false) + $request->validate([
+            'packing_area' => ['required', Rule::in(array_keys(PackingForm::AREAS))],
+            'checks' => 'required|array|min:1|max:60',
+            'checks.*.id' => 'nullable|integer',
+            'checks.*.check_time' => 'required|date_format:H:i',
+            'checks.*.manpower' => ['required', 'array', 'min:1', 'max:'.PackingForm::MAX_MANPOWER[$kind]],
+            'checks.*.manpower.*' => 'required|string|max:80',
+            'checks.*.order_no' => ['required', 'string', 'max:20', 'regex:/^\d+$/'],
+            'checks.*.ncr_no' => ['nullable', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/.\-]+$/'],
+            'checks.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
+            'checks.*.dimension' => 'required|string|max:60',
+            'checks.*.od_mm' => $dec, 'checks.*.thickness_mm' => $dec,
+            'checks.*.ib_height_mm' => ['nullable', 'numeric', 'min:-100000', 'max:100000', $twoDecimals],
+            'checks.*.l1' => $dec, 'checks.*.l2' => $dec, 'checks.*.l3' => $dec,
+            'checks.*.output_qty' => 'required|integer|min:0|max:10000000',
+            'checks.*.packaging_option_id' => 'nullable|integer|exists:form_options,id',
+            'checks.*.packaging_other' => 'nullable|string|max:150',
+            'checks.*.packaging_ok' => [Rule::requiredIf(! $isRepair), 'nullable', 'boolean'],
+            'checks.*.packing_type_ids' => 'nullable|array|max:10',
+            'checks.*.packing_type_ids.*' => 'integer',
+            'checks.*.defect' => [Rule::requiredIf($isRepair), 'nullable', 'string', 'max:150'],
+            'checks.*.tool' => [Rule::requiredIf($isRepair), 'nullable', 'string', 'max:150'],
+            'checks.*.department_ids' => 'nullable|array|max:10',
+            'checks.*.department_ids.*' => 'integer',
+            'checks.*.department_other' => 'nullable|string|max:150',
+            'checks.*.ik_ok' => 'required|boolean',
+            'checks.*.ps_ok' => 'required|boolean',
+            'checks.*.compliance_option_ids' => 'nullable|array|max:20',
+            'checks.*.compliance_option_ids.*' => 'integer',
+            'checks.*.compliance_other' => 'nullable|string|max:150',
+            'checks.*.problem' => 'required|string|max:2000',
+            'checks.*.attachments' => 'nullable|array|max:20',
+            'checks.*.attachments.*' => 'integer',
+            'checks.*.pipe_attachments' => 'nullable|array|max:20',
+            'checks.*.pipe_attachments.*' => 'integer',
+            'checks.*.pipe_photo_url' => 'nullable|url|max:500',
+            'checks.*.option_photos' => 'nullable|array|max:5',
+            'checks.*.option_photos.*' => 'array|max:10',
+            'checks.*.option_photos.*.*' => 'integer',
+        ], $this->messages() + [
+            'packing_area.required' => 'Pilih area packing (Eksisting / Ekspansi).',
+            'checks.*.packaging_ok.required' => 'Pilih kondisi packaging OK / NG.',
+            'checks.*.manpower.required' => 'Nama MP wajib diisi.',
+            'checks.*.manpower.max' => 'Nama MP maksimal :max orang.',
+            'checks.*.ik_ok.required' => 'Pilih Sesuai / Tidak sesuai.',
+            'checks.*.ps_ok.required' => 'Pilih Sesuai / Tidak sesuai.',
+        ], $this->attributes());
+
+        $groups = FormOption::pluck('group', 'id');
+        $inGroup = fn ($id, string $group) => ($groups[(int) $id] ?? null) === $group;
+        $complianceGroup = self::packingComplianceGroup($kind);
+        $visualPipeId = FormOption::visualPipeId($complianceGroup);
+        $pipeOn = fn (array $c) => $visualPipeId && in_array($visualPipeId, array_map('intval', $c['compliance_option_ids'] ?? []), true);
+        // foto opsional Validasi awal ST / Periodikal cek: hanya untuk opsi itu yang dicentang
+        $photoOptionIds = $isRepair ? [] : FormOption::photoOptionalIds($complianceGroup);
+        $optionPhotos = fn (array $c) => collect($c['option_photos'] ?? [])
+            ->filter(fn ($ids, $id) => in_array((int) $id, $photoOptionIds, true) && in_array((int) $id, array_map('intval', $c['compliance_option_ids'] ?? []), true));
+        $errors = [];
+        foreach ($d['checks'] as $i => $c) {
+            if ($msg = self::shiftTimeError((int) $d['shift'], $c['check_time'])) {
+                $errors["checks.$i.check_time"] = $msg;
+            }
+            if ($isRepair) {
+                if (empty($c['department_ids']) && blank($c['department_other'] ?? null)) {
+                    $errors["checks.$i.department_ids"] = 'Requesting departemen wajib dicentang minimal satu (atau isi Lainnya).';
+                }
+                foreach ($c['department_ids'] ?? [] as $id) {
+                    if (! $inGroup($id, 'repair_department')) {
+                        $errors["checks.$i.department_ids"] = 'Pilihan tidak valid.';
+                    }
+                }
+            } else {
+                if (empty($c['packaging_option_id']) && blank($c['packaging_other'] ?? null)) {
+                    $errors["checks.$i.packaging_option_id"] = 'Jenis packaging wajib dipilih (atau isi Lain-lain).';
+                } elseif (! empty($c['packaging_option_id']) && ! $inGroup($c['packaging_option_id'], 'packaging')) {
+                    $errors["checks.$i.packaging_option_id"] = 'Pilihan tidak valid.';
+                }
+                if (empty($c['packing_type_ids'])) {
+                    $errors["checks.$i.packing_type_ids"] = 'Jenis packing wajib dicentang minimal satu.';
+                }
+                foreach ($c['packing_type_ids'] ?? [] as $id) {
+                    if (! $inGroup($id, 'packing_type')) {
+                        $errors["checks.$i.packing_type_ids"] = 'Pilihan tidak valid.';
+                    }
+                }
+            }
+            if (empty($c['compliance_option_ids']) && blank($c['compliance_other'] ?? null)) {
+                $errors["checks.$i.compliance_option_ids"] = 'Kontrol kepatuhan wajib dicentang minimal satu.';
+            }
+            foreach ($c['compliance_option_ids'] ?? [] as $id) {
+                if (! $inGroup($id, $complianceGroup)) {
+                    $errors["checks.$i.compliance_option_ids"] = 'Pilihan tidak valid.';
+                }
+            }
+            if ($pipeOn($c) && empty($c['pipe_attachments']) && blank($c['pipe_photo_url'] ?? null)) {
+                $errors["checks.$i.pipe_attachments"] = 'Pengecekan visual pipa dicentang: wajib unggah foto atau isi link gambar.';
+            }
+        }
+        $this->ensureAttachments($request, $d['checks'], $form, $errors, 'checks', 'packing_check');
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $before = $form?->snapshot();
+
+        // jenis defect & alat bantu: teks yang sama dengan pilihan disimpan sebagai pilihan, selain itu sebagai isian manual (DLL)
+        $optionByLabel = fn (string $group) => FormOption::where('group', $group)->pluck('id', 'label')->mapWithKeys(fn ($id, $label) => [mb_strtolower(trim($label)) => (int) $id]);
+        $defects = $optionByLabel('repair_type');
+        $tools = $optionByLabel('repair_tool');
+        $pick = function ($map, ?string $text): array {
+            $text = trim((string) $text);
+            if ($text === '') {
+                return [null, null];
+            }
+
+            return isset($map[mb_strtolower($text)]) ? [$map[mb_strtolower($text)], null] : [null, $text];
+        };
+
+        return DB::transaction(function () use ($request, $kind, $isRepair, $form, $d, $before, $pipeOn, $optionPhotos, $defects, $tools, $pick) {
+            $user = $request->user();
+            $form ??= new PackingForm(['kind' => $kind, 'user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
+            $form->fill([
+                'form_date' => $d['form_date'], 'shift' => $d['shift'], 'packing_area' => $d['packing_area'],
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'updated_by' => $user->id,
+            ]);
+            $isNew = ! $form->exists;
+            $form->save();
+
+            // pengecekan lama diperbarui di tempat (id tetap, link & riwayat stabil); yang dibuang dihapus, yang baru dibuat
+            $existing = $form->checks()->get()->keyBy('id');
+            $this->detachOld($existing->keys(), 'packing_check');
+            $keptIds = collect($d['checks'])->pluck('id')->filter()->map(fn ($id) => (int) $id)->intersect($existing->keys());
+            $form->checks()->whereNotIn('id', $keptIds)->delete();
+            foreach (array_values($d['checks']) as $i => $c) {
+                $customerName = Customer::normalizeName($c['customer'] ?? null);
+                [$defectId, $defectOther] = $isRepair ? $pick($defects, $c['defect'] ?? null) : [null, null];
+                [$toolId, $toolOther] = $isRepair ? $pick($tools, $c['tool'] ?? null) : [null, null];
+                $check = $existing->get((int) ($c['id'] ?? 0)) ?? $form->checks()->make();
+                $check->fill([
+                    'seq' => $i + 1,
+                    'check_time' => $c['check_time'],
+                    'manpower' => array_values(array_filter(array_map('trim', $c['manpower']))),
+                    'order_no' => trim($c['order_no']),
+                    'ncr_no' => $isRepair && filled($c['ncr_no'] ?? null) ? trim($c['ncr_no']) : null,
+                    'customer_id' => $customerName ? Customer::firstOrCreate(['name' => $customerName])->id : null,
+                    'dimension' => $c['dimension'],
+                    'od_mm' => $c['od_mm'], 'thickness_mm' => $c['thickness_mm'],
+                    'ib_height_mm' => $isRepair ? null : ($c['ib_height_mm'] ?? null),
+                    'l1' => $c['l1'], 'l2' => $c['l2'], 'l3' => $c['l3'],
+                    'output_qty' => $c['output_qty'],
+                    'packaging_option_id' => $isRepair ? null : ($c['packaging_option_id'] ?? null),
+                    'packaging_other' => $isRepair || ! empty($c['packaging_option_id']) ? null : ($c['packaging_other'] ?? null),
+                    'packaging_ok' => $isRepair ? null : (bool) $c['packaging_ok'],
+                    'repair_option_id' => $defectId, 'repair_other' => $defectOther,
+                    'repair_tool_option_id' => $toolId, 'repair_tool_other' => $toolOther,
+                    'department_other' => $isRepair ? ($c['department_other'] ?? null) : null,
+                    'ik_ok' => (bool) $c['ik_ok'], 'ps_ok' => (bool) $c['ps_ok'],
+                    'compliance_other' => $c['compliance_other'] ?? null,
+                    'pipe_photo_url' => $pipeOn($c) ? ($c['pipe_photo_url'] ?? null) : null,
+                    'problem' => $c['problem'],
+                ])->save();
+                $check->options()->sync(array_values(array_unique(array_map('intval', [
+                    ...($isRepair ? [] : ($c['packing_type_ids'] ?? [])),
+                    ...($isRepair ? ($c['department_ids'] ?? []) : []),
+                    ...($c['compliance_option_ids'] ?? []),
+                ]))));
+                foreach ($optionPhotos($c) as $optionId => $ids) {
+                    $this->attach($ids, 'packing_check', $check->id, PackingCheck::optionPhotoPurpose((int) $optionId));
+                }
+                $this->attach($c['attachments'] ?? [], 'packing_check', $check->id);
+                if ($pipeOn($c)) {
+                    $this->attach($c['pipe_attachments'] ?? [], 'packing_check', $check->id, Attachment::VISUAL_PIPE);
+                }
+            }
+
+            $this->log($isNew, $form, $before, $form->snapshot());
+
+            return $form;
+        });
+    }
+
+    /** Hapus satu pengecekan Packing / Repair; jika itu pengecekan terakhir, form ikut dihapus (soft delete). */
+    public function deletePackingCheck(Request $request, PackingCheck $check): void
+    {
+        $form = $check->form;
+        if ($form->checks()->count() <= 1) {
+            $this->delete($request, $form);
+
+            return;
+        }
+
+        $before = $form->snapshot();
+        DB::transaction(function () use ($request, $form, $check, $before) {
+            $this->detachOld(collect([$check->id]), 'packing_check');
+            $check->delete();
+            foreach ($form->checks()->get() as $i => $c) {
+                $c->update(['seq' => $i + 1]);
+            }
+            $form->forceFill(['updated_by' => $request->user()->id])->save();
+            $this->log(false, $form, $before, $form->snapshot());
         });
     }
 
@@ -342,9 +654,11 @@ class KaruFormService
      * Tanggal, shift, area & keterangan pengganti. Semua karu bebas memilih area.
      * Akun karu pengganti wajib memilih area; karu mana pun boleh mengisi "Menggantikan" bila menggantikan karu yang tidak masuk.
      *
-     * @return array{form_date: string, shift: int, area_id: ?int, by_substitute: bool, substitute_for_id: ?int}
+     * $withArea = false untuk Form Packing / Repair (areanya Eksisting / Ekspansi, bukan area mesin).
+     *
+     * @return array{form_date: string, shift: int, area_id?: ?int, by_substitute: bool, substitute_for_id: ?int}
      */
-    private function validateHeader(Request $request, ?Model $form): array
+    private function validateHeader(Request $request, ?Model $form, bool $withArea = true): array
     {
         $owner = $form?->user ?? $request->user();
         $substituteAccount = $owner->isSubstitute();
@@ -352,7 +666,7 @@ class KaruFormService
         $d = $request->validate([
             'form_date' => 'required|date|before_or_equal:today',
             'shift' => ['required', 'integer', Rule::in(array_keys(config('production.karu_shifts')))],
-            'area_id' => [$substituteAccount ? 'required' : 'nullable', 'integer', 'exists:areas,id'],
+            ...($withArea ? ['area_id' => [$substituteAccount ? 'required' : 'nullable', 'integer', 'exists:areas,id']] : []),
             'substitute_for_id' => ['nullable', 'integer', Rule::notIn([$owner->id]), Rule::exists('users', 'id')->where('role', 'karu')],
         ], [
             'form_date.before_or_equal' => 'Tanggal tidak boleh melebihi hari ini.',
@@ -380,7 +694,7 @@ class KaruFormService
             return;
         }
         foreach ($checks as $i => $c) {
-            foreach (['od_mm', 'd1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm', 'length_mm', 'p1', 'p2', 'p3'] as $k) {
+            foreach (['od_mm', 'd1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm', 'length_mm', 'p1', 'p2', 'p3', 'l1', 'l2', 'l3'] as $k) {
                 if (is_array($c) && is_string($c[$k] ?? null)) {
                     $v = str_replace(',', '.', preg_replace('/\s+/', '', $c[$k]));
                     $checks[$i][$k] = $v === '' ? null : $v;
@@ -391,13 +705,13 @@ class KaruFormService
     }
 
     /** Foto harus milik pengguna ini (baru diunggah) atau sudah menempel di form yang sama. */
-    private function ensureAttachments(Request $request, array $rows, ?Model $form, array &$errors, string $key = 'items'): void
+    private function ensureAttachments(Request $request, array $rows, ?Model $form, array &$errors, string $key = 'items', ?string $type = null): void
     {
-        $ids = collect($rows)->flatMap(fn ($r) => [...($r['attachments'] ?? []), ...($r['pipe_attachments'] ?? [])])->filter()->unique();
+        $ids = collect($rows)->flatMap(fn ($r) => [...($r['attachments'] ?? []), ...($r['pipe_attachments'] ?? []), ...collect($r['option_photos'] ?? [])->flatten()->all()])->filter()->unique();
         if ($ids->isEmpty()) {
             return;
         }
-        $type = $key === 'items' ? 'production_item' : 'evaluation_check';
+        $type ??= $key === 'items' ? 'production_item' : 'evaluation_check';
         $ownChildIds = $form ? ($key === 'items' ? $form->items()->pluck('id') : $form->checks()->pluck('id')) : collect();
         $ok = Attachment::whereIn('id', $ids)->where(function ($q) use ($request, $type, $ownChildIds) {
             $q->where(fn ($w) => $w->whereNull('attachable_id')->where('user_id', $request->user()->id))
@@ -455,9 +769,26 @@ class KaruFormService
             'exists' => ':attribute tidak ditemukan.',
             'numeric' => ':attribute harus angka.',
             'integer' => ':attribute harus angka bulat.',
-            'min' => ':attribute tidak boleh negatif.',
-            'regex' => ':attribute maksimal 2 angka di belakang koma.',
+            'min' => ['numeric' => ':attribute tidak boleh negatif.', 'array' => ':attribute wajib diisi minimal :min.', 'string' => ':attribute minimal :min karakter.'],
+            'regex' => ':attribute maksimal 2 angka di belakang koma (mis. 28,12).',
             'date_format' => 'Format jam tidak valid.',
+            'checks.*.od_mm.min' => ':attribute harus lebih dari 0.',
+            'checks.*.thickness_mm.min' => ':attribute harus lebih dari 0.',
+            'checks.*.l1.min' => ':attribute harus lebih dari 0.',
+            'checks.*.l2.min' => ':attribute harus lebih dari 0.',
+            'checks.*.l3.min' => ':attribute harus lebih dari 0.',
+            'checks.*.d1.min' => ':attribute harus lebih dari 0.',
+            'checks.*.d2.min' => ':attribute harus lebih dari 0.',
+            'checks.*.d3.min' => ':attribute harus lebih dari 0.',
+            'checks.*.d4.min' => ':attribute harus lebih dari 0.',
+            'checks.*.p1.min' => ':attribute harus lebih dari 0.',
+            'checks.*.p2.min' => ':attribute harus lebih dari 0.',
+            'checks.*.p3.min' => ':attribute harus lebih dari 0.',
+            'checks.*.order_no.regex' => 'No. PRO hanya boleh berisi angka.',
+            'items.*.order_no.regex' => 'No. PRO hanya boleh berisi angka.',
+            'items.*.std_output.gt' => 'Std output harus lebih dari 0.',
+            'checks.*.ncr_no.regex' => 'No. NCR hanya boleh berisi huruf, angka, dan tanda - / .',
+            'checks.*.customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
             'checks.*.pipe_photo_url.url' => 'Link gambar harus berupa URL lengkap, mis. https://…',
         ];
     }
@@ -472,12 +803,15 @@ class KaruFormService
             'items.*.second_grade_qty' => 'Reject', 'items.*.reject_reason' => 'Alasan reject', 'items.*.nc_qty' => 'Hasil NC', 'items.*.problems.*.minutes' => 'Menit',
             'items.*.problems.*.kind' => 'Jenis problem', 'items.*.dimension' => 'Dimensi',
             'items.*.planned_start' => 'Start jam planning', 'items.*.planned_qty' => 'Qty planning',
-            'checks.*.check_time' => 'Jam cek', 'checks.*.customer' => 'Customer', 'checks.*.dimension' => 'Size / dimensi',
+            'checks.*.check_time' => 'Jam cek', 'checks.*.ncr_no' => 'No. NCR', 'checks.*.defect' => 'Jenis problem / defect', 'checks.*.tool' => 'Alat bantu / bahan repair', 'checks.*.customer' => 'Customer', 'checks.*.dimension' => 'Size / dimensi',
             'checks.*.planned_start' => 'Start jam planning', 'checks.*.planned_qty' => 'Qty planning',
             'checks.*.d1' => 'D1', 'checks.*.d2' => 'D2', 'checks.*.d3' => 'D3', 'checks.*.d4' => 'D4',
             'checks.*.thickness_mm' => 'Tebal', 'checks.*.ib_height_mm' => 'Tinggi IB', 'checks.*.length_mm' => 'Panjang',
             'checks.*.p1' => 'P1', 'checks.*.p2' => 'P2', 'checks.*.p3' => 'P3', 'checks.*.jig_sizes.*' => 'Ukuran jig',
             'checks.*.actual_cutting' => 'Actual cutting', 'checks.*.problem' => 'Problem / keterangan',
+            'packing_area' => 'Area packing', 'checks.*.manpower' => 'Nama MP', 'checks.*.manpower.*' => 'Nama MP', 'checks.*.order_no' => 'No. PRO',
+            'checks.*.od_mm' => 'OD', 'checks.*.l1' => 'Ln1', 'checks.*.l2' => 'Ln2', 'checks.*.l3' => 'Ln3', 'checks.*.output_qty' => 'Actual hasil',
+            'checks.*.ik_ok' => 'IK', 'checks.*.ps_ok' => 'PS',
         ];
     }
 }

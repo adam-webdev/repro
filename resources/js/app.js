@@ -76,6 +76,9 @@ const periodLabel = (s, period) => {
 };
 
 /* Opsi dasar semua grafik: garis tipis, grid samar, tooltip, tanpa sumbu ganda */
+/* Teks dari data (nama customer, kode mesin, area) dimasukkan ke tooltip grafik sebagai HTML: selalu di-escape. */
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
 function base(t, extra = {}) {
     return {
         chart: {
@@ -91,9 +94,10 @@ function base(t, extra = {}) {
         grid: { borderColor: t.grid, strokeDashArray: 0, padding: { left: 6, right: 8 }, xaxis: { lines: { show: false } } },
         dataLabels: { enabled: false },
         legend: { position: 'top', horizontalAlign: 'left', fontSize: '12px', labels: { colors: t.ink2 }, markers: { size: 5, shape: 'circle' }, itemMargin: { horizontal: 8 } },
-        tooltip: { theme: t.mode, style: { fontSize: '12px' } },
         states: { hover: { filter: { type: 'darken', value: 0.9 } } },
-        ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'chart')),
+        ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'chart' && k !== 'tooltip')),
+        // judul tooltip (nama kategori) di-escape kecuali grafik memberi formatter sendiri
+        tooltip: { theme: t.mode, style: { fontSize: '12px' }, ...(extra.tooltip || {}), x: { formatter: (v) => esc(v), ...(extra.tooltip?.x || {}) } },
     };
 }
 
@@ -521,8 +525,8 @@ Alpine.data('dashboard', (cfg) => ({
             legend: { show: false },
             tooltip: { theme: t.mode, y: { formatter: (v, o) => {
                 const r = rows[o.dataPointIndex];
-                return `${fmt(v, 1)} ${unit} · ${fmt(r.share, 1)}% · kumulatif ${fmt(r.cumulative, 1)}%` + (r.category ? ` · ${r.category}` : '')
-                    + (r.machines ? '<br>Mesin: ' + r.machines.slice(0, 8).map(m => `${m.code} (${fmt(m.qty)})`).join(', ') + (r.machines.length > 8 ? ` +${r.machines.length - 8} lainnya` : '') : '');
+                return `${fmt(v, 1)} ${unit} · ${fmt(r.share, 1)}% · kumulatif ${fmt(r.cumulative, 1)}%` + (r.category ? ` · ${esc(r.category)}` : '')
+                    + (r.machines ? '<br>Mesin: ' + r.machines.slice(0, 8).map(m => `${esc(m.code)} (${fmt(m.qty)})`).join(', ') + (r.machines.length > 8 ? ` +${r.machines.length - 8} lainnya` : '') : '');
             } } },
         }));
     },
@@ -618,8 +622,8 @@ Alpine.data('dashboard', (cfg) => ({
             legend: { show: false },
             tooltip: { theme: t.mode, shared: true, intersect: false, custom: ({ dataPointIndex: i }) => {
                 const r = rows[i];
-                return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${r.code}</div>`
-                    + `Cutting time ${fmt(r.cutting_pct, 1)}%<br>Downtime ${fmt(r.downtime_hours, 1)} jam · ${r.area || '-'}`
+                return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${esc(r.code)}</div>`
+                    + `Cutting time ${fmt(r.cutting_pct, 1)}%<br>Downtime ${fmt(r.downtime_hours, 1)} jam · ${esc(r.area || '-')}`
                     + `<div class="mt-1" style="opacity:.7">Klik untuk lihat penyebab downtime</div></div>`;
             } },
         }));
@@ -849,7 +853,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
             legend: { position: 'bottom', horizontalAlign: 'center', fontSize: '11px', labels: { colors: t.ink2 }, markers: { size: 4 } },
             tooltip: { theme: t.mode, shared: true, intersect: false, custom: ({ dataPointIndex: i }) => {
                 const r = rows[i];
-                return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${r.code}</div>`
+                return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${esc(r.code)}</div>`
                     + `Actual ${fmt(r.pcs)} pcs · Planning ${r.planned_qty ? fmt(r.planned_qty) + ' pcs' : 'belum ada'}`
                     + (r.productivity !== null && r.productivity !== undefined ? ` (${fmt(r.productivity, 0)}%)` : '') + '<br>'
                     + `Efficiency ${r.efficiency === null ? '-' : fmt(r.efficiency, 1) + '%'} (target ${fmt(r.target_efficiency, 0)}%)<br>`
@@ -981,9 +985,111 @@ function karuFormBase(cfg) {
         saving: false,
         uploading: 0,
         message: '',
-        err(path) { return this.errors[path]?.[0] || ''; },
-        hasErr(prefix) { return Object.keys(this.errors).some(k => k === prefix || k.startsWith(prefix + '.')); },
-        machineCode(id) { return this.cfg.machines.find(m => String(m.id) === String(id))?.code || ''; },
+        errSnap: {},
+        /* Pesan error hilang sendiri begitu isian kolom itu diubah (tidak perlu menunggu Simpan lagi). */
+        err(path) {
+            const e = this.errors[path]?.[0];
+            if (!e) return '';
+            return path in this.errSnap && this.snapOf(path) !== this.errSnap[path] ? '' : e;
+        },
+        hasErr(prefix) { return Object.keys(this.errors).some(k => (k === prefix || k.startsWith(prefix + '.')) && this.err(k)); },
+        /* Nilai isian di balik path error server, mis. "checks.0.compliance_option_ids" → c.compliance_ids (+ Lainnya). */
+        snapOf(path) {
+            const alias = {
+                compliance_option_ids: ['compliance_ids', 'compliance_other_on', 'compliance_other'],
+                attachments: ['photos'], pipe_attachments: ['pipe_photos', 'pipe_photo_url'], pipe_photo_url: ['pipe_photos', 'pipe_photo_url'],
+                jig_option_ids: ['jig_ids', 'jig_other_on', 'jig_other'], packaging_option_id: ['packaging_option_id', 'packaging_other'],
+                department_ids: ['department_ids', 'department_other_on', 'department_other'], visual_option_id: ['visual_option_id', 'visual_other'],
+            };
+            const parts = path.split('.');
+            const last = parts.pop();
+            let node = this.f;
+            for (const p of parts) node = node?.[p];
+            const keys = node && !(last in node) && alias[last] ? alias[last] : [last];
+            try { return JSON.stringify(keys.map(k => node?.[k] ?? null)); } catch (e) { return ''; }
+        },
+        showErrors(errors, message = 'Ada isian yang perlu diperbaiki (ditandai merah).') {
+            this.errors = errors;
+            this.errSnap = Object.fromEntries(Object.keys(errors).map(k => [k, this.snapOf(k)]));
+            this.message = message;
+            // ambil yang terlihat: form evaluasi punya tampilan kartu (HP) dan tabel (layar lebar)
+            this.$nextTick(() => [...document.querySelectorAll('[data-error="1"]')].find(el => el.offsetParent !== null)
+                ?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+        },
+        /*
+         * Angka ukur: angka & koma (titik dianggap koma), maks. 2 angka di belakang koma; Tinggi IB boleh diawali minus.
+         * Lebih dari satu koma (mis. "1.5.6") tidak diubah diam-diam: dibiarkan apa adanya lalu ditandai salah format.
+         */
+        cleanDecimal(v, allowMinus = false) {
+            let s = String(v ?? '').replace(/\./g, ',').replace(allowMinus ? /[^\d,-]/g : /[^\d,]/g, '');
+            const neg = allowMinus && s.startsWith('-');
+            s = s.replace(/-/g, '');
+            const [int, ...rest] = s.split(',');
+            if (rest.length === 1) s = int + ',' + rest[0].slice(0, 2);
+            return (neg ? '-' : '') + s;
+        },
+        /* Pesan salah untuk angka ukur (null = benar). positive: harus > 0. */
+        decimalError(v, label, { required = true, allowMinus = false, positive = true } = {}) {
+            const s = String(v ?? '').trim();
+            if (s === '' || s === '-') return required ? `${label} wajib diisi.` : null;
+            if (!(allowMinus ? /^-?\d+(,\d{1,2})?$/ : /^\d+(,\d{1,2})?$/).test(s)) return `Format ${label} tidak valid. Contoh: 28,12 (satu koma, maks. 2 angka di belakang koma).`;
+            if (positive && Number(s.replace(',', '.')) <= 0) return `${label} harus lebih dari 0.`;
+            if (Math.abs(Number(s.replace(',', '.'))) > 100000) return `${label} maksimal 100000.`;
+            return null;
+        },
+        /* Jam cek harus di dalam jam shift; shift malam melewati tengah malam. */
+        shiftTimeError(shift, time) {
+            const range = (cfg.shifts || { 1: { start: '07:00', end: '18:00' }, 2: { start: '18:00', end: '07:00' } })[shift];
+            if (!range || !time) return null;
+            const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+            const [t, a, b] = [m(time), m(range.start), m(range.end)];
+            const inside = a <= b ? t >= a && t <= b : t >= a || t <= b;
+            return inside ? null : `Jam cek ${time} di luar jam Shift ${shift} (${range.start}–${range.end}). Periksa jam atau shift.`;
+        },
+        machineCode(id) { return (this.cfg.machines || []).find(m => String(m.id) === String(id))?.code || ''; },
+        /* Cari mesin: semua kata yang diketik harus ada di kode mesin (tidak peduli huruf besar / tanda hubung). */
+        searchMachines(list, q) {
+            const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+            const words = norm(q).split(' ').filter(Boolean);
+            return words.length ? list.filter(m => { const code = norm(m.code); const flat = code.replace(/ /g, ''); return words.every(w => code.includes(w) || flat.includes(w)); }) : list;
+        },
+        /*
+         * Posisi daftar pilihan (mesin / customer / defect): di ruang yang terlihat antara header atas dan bar Simpan bawah.
+         * Buka ke atas hanya bila ruang di bawah sempit; tinggi daftar dibatasi supaya kolom cari tidak tertutup header.
+         */
+        comboPlace(btn, minWidth = 240) {
+            const r = btn.getBoundingClientRect();
+            const top = (document.querySelector('header.sticky')?.getBoundingClientRect().bottom || 0) + 8;
+            const bottom = (document.querySelector('.sticky-bar')?.getBoundingClientRect().top || window.innerHeight) - 8;
+            const below = bottom - r.bottom - 4, above = r.top - top - 4;
+            const up = below < 240 && above > below;
+            const listMax = Math.max(96, Math.min(280, (up ? above : below) - 64));
+            const left = Math.max(8, Math.min(r.left, window.innerWidth - Math.max(r.width, minWidth) - 8));
+            return {
+                pos: `position:fixed;z-index:60;right:auto;left:${left}px;width:${Math.max(r.width, minWidth)}px;`
+                    + (up ? `top:auto;bottom:${window.innerHeight - r.top + 4}px` : `top:${r.bottom + 4}px`),
+                listMax,
+            };
+        },
+        /* Cari customer: semua kata yang diketik harus ada di nama customer. */
+        searchCustomers(q) { return this.searchLabels(this.cfg.customers || [], q); },
+        /* Pilihan berupa teks (customer, jenis defect, alat bantu): semua kata harus ada, yang diawali kata pertama tampil dulu. */
+        searchLabels(list, q) {
+            const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+            const words = norm(q).split(' ').filter(Boolean);
+            if (!words.length) return list;
+            // nama yang diawali kata pertama yang diketik tampil lebih dulu (mis. "rin" → RINNAI sebelum AGRINUSA)
+            const starts = (n) => n.split(' ').some(part => part.startsWith(words[0]));
+            const hits = list.filter(name => { const n = norm(name); return words.every(w => n.includes(w)); });
+            return [...hits.filter(name => starts(norm(name))), ...hits.filter(name => !starts(norm(name)))];
+        },
+        /* Nama yang diketik belum ada di daftar → bisa dipakai sebagai customer baru */
+        isNewCustomer(q) { return this.isNewLabel(this.cfg.customers || [], q); },
+        isNewLabel(list, q) {
+            const name = String(q || '').trim().toUpperCase();
+            return name !== '' && !list.some(c => String(c).toUpperCase() === name);
+        },
+        optLabels(group) { return this.opts(group).map(o => o.label); },
         opts(group) { return this.cfg.options[group] || []; },
         /* Visual OK = centang hijau, NG = silang merah */
         visualTone(label) { return { OK: 'tick-ok', NG: 'tick-ng' }[String(label || '').trim().toUpperCase()] || ''; },
@@ -1036,7 +1142,8 @@ function karuFormBase(cfg) {
             this.$watch('f', () => { clearTimeout(timer); timer = setTimeout(() => this.saveDraft(), 400); });
         },
         saveDraft() {
-            const f = JSON.parse(JSON.stringify(this.f, (k, v) => (k === 'photos' || k === 'pipe_photos') && Array.isArray(v)
+            const isPhotos = (v) => Array.isArray(v) && v.some(p => p && typeof p === 'object' && 'url' in p);
+            const f = JSON.parse(JSON.stringify(this.f, (k, v) => isPhotos(v)
                 ? v.filter(p => p.id).map(p => ({ id: p.id, url: p.serverUrl || p.url }))
                 : v));
             try { localStorage.setItem(this.draftKey, JSON.stringify({ at: Date.now(), f })); } catch (e) { /* penuh / diblokir */ }
@@ -1052,6 +1159,7 @@ function karuFormBase(cfg) {
             if (this.uploading) { this.message = 'Tunggu, foto masih diunggah…'; return; }
             this.saving = true;
             this.errors = {};
+            this.errSnap = {};
             this.message = '';
             try {
                 const res = await fetch(cfg.action, {
@@ -1061,11 +1169,7 @@ function karuFormBase(cfg) {
                 });
                 const data = await res.json().catch(() => ({}));
                 if (res.status === 422) {
-                    this.errors = data.errors || {};
-                    this.message = 'Ada isian yang perlu diperbaiki (ditandai merah).';
-                    // ambil yang terlihat: form evaluasi punya tampilan kartu (HP) dan tabel (layar lebar)
-                    this.$nextTick(() => [...document.querySelectorAll('[data-error="1"]')].find(el => el.offsetParent !== null)
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+                    this.showErrors(data.errors || {});
                     return;
                 }
                 if (res.status === 419 || res.status === 401) {
@@ -1228,9 +1332,9 @@ Alpine.data('evaluationForm', (cfg) => ({
         if (!this.f.checks.length) this.addCheck();
         this.watchDraft();
     },
-    /* Jam cek tidak diketik: baris lama memakai jam tersimpan, baris baru diisi jam saat disimpan (WIB, di server). */
+    /* Jam cek baris baru terisi jam sekarang (WIB), bisa diubah bila pengecekan dilakukan lebih awal. */
     newCheck(prev = null) {
-        return { id: null, check_time: '', machine_id: prev?.machine_id || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
+        return { id: null, check_time: wibTime(), machine_id: prev?.machine_id || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
             od_mm: '', d1: '', d2: '', d3: '', d4: '', thickness_mm: '', ib_height_mm: '', length_mm: '', p1: '', p2: '', p3: '',
             jig_ids: [], jig_sizes: {}, jig_other_on: false, jig_other: '', visual_option_id: '', visual_other: '',
             compliance_ids: [], compliance_other_on: false, compliance_other: '',
@@ -1242,25 +1346,13 @@ Alpine.data('evaluationForm', (cfg) => ({
             if (c.jig_option_id === 'other') c.jig_other_on = true; else c.jig_ids = [c.jig_option_id];
         }
         delete c.jig_option_id;
+        if (!c.check_time) c.check_time = wibTime();
         if (!c.jig_sizes || Array.isArray(c.jig_sizes)) c.jig_sizes = {};
         ['od_mm', 'd1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm', 'length_mm', 'p1', 'p2', 'p3'].forEach(k => {
             if (typeof c[k] === 'number') c[k] = String(c[k]).replace('.', ',');
             if (c[k] === null || c[k] === undefined) c[k] = '';
         });
         return c;
-    },
-    timeLabel(c) { return c.id && c.check_time ? c.check_time : 'Otomatis'; },
-    /*
-     * Angka ukur: hanya angka & satu koma (titik dianggap koma), maksimal 2 angka di belakang koma.
-     * Tinggi IB boleh diawali minus.
-     */
-    cleanDecimal(v, allowMinus = false) {
-        let s = String(v ?? '').replace(/\./g, ',').replace(allowMinus ? /[^\d,-]/g : /[^\d,]/g, '');
-        const neg = allowMinus && s.startsWith('-');
-        s = s.replace(/-/g, '');
-        const [int, ...rest] = s.split(',');
-        s = rest.length ? int + ',' + rest.join('').slice(0, 2) : int;
-        return (neg ? '-' : '') + s;
     },
     /* Jig: boleh centang lebih dari satu; JIG In / JIG Out perlu ukuran jig */
     hasJig(c, id) { return c.jig_ids.map(String).includes(String(id)); },
@@ -1289,20 +1381,63 @@ Alpine.data('evaluationForm', (cfg) => ({
     machinesFor() { return this.cfg.machines; },
     optLabel(group, id) { return this.opts(group).find(o => String(o.id) === String(id))?.label || (id === 'other' ? 'Lainnya' : ''); },
     summary(c) {
-        const parts = [c.id ? c.check_time : '', this.machineCode(c.machine_id) || 'Mesin belum dipilih'];
+        const parts = [c.check_time, this.machineCode(c.machine_id) || 'Mesin belum dipilih'];
         const v = this.optLabel('visual', c.visual_option_id);
         if (v) parts.push('Visual ' + v);
         if (c.photos.length) parts.push(`${c.photos.length} foto`);
         return parts.filter(Boolean).join(' · ');
     },
+    /*
+     * Cek isian di HP dulu (sama dengan aturan server) supaya karu langsung tahu yang kurang tanpa menunggu server.
+     * Server tetap memeriksa ulang semuanya.
+     */
+    clientErrors() {
+        const e = {}, f = this.f;
+        const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
+        const blank = (v) => String(v ?? '').trim() === '';
+        f.checks.forEach((c, i) => {
+            const k = (field) => `checks.${i}.${field}`;
+            put(k('check_time'), blank(c.check_time) ? 'Jam cek wajib diisi.' : this.shiftTimeError(Number(f.shift), c.check_time));
+            if (!c.machine_id) put(k('machine_id'), 'Mesin wajib dipilih.');
+            if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
+            if (blank(c.dimension)) put(k('dimension'), 'Size / dimensi wajib diisi.');
+            [['d1', 'D1'], ['d2', 'D2'], ['d3', 'D3'], ['d4', 'D4'], ['thickness_mm', 'Tebal']].forEach(([key, label]) => put(k(key), this.decimalError(c[key], label)));
+            put(k('ib_height_mm'), this.decimalError(c.ib_height_mm, 'Tinggi IB', { allowMinus: true, positive: false }));
+            // P1 wajib, kecuali data lama yang masih memakai satu kolom panjang; P2 & P3 opsional
+            put(k('p1'), this.decimalError(c.p1, 'P1', { required: blank(c.length_mm) }));
+            put(k('p2'), this.decimalError(c.p2, 'P2', { required: false }));
+            put(k('p3'), this.decimalError(c.p3, 'P3', { required: false }));
+            if (!c.jig_ids.length && !(c.jig_other_on && !blank(c.jig_other))) {
+                put(k('jig_option_ids'), c.jig_other_on ? 'Tulis jig lainnya.' : 'Jig wajib dicentang minimal satu (atau isi Lainnya).');
+            }
+            c.jig_ids.filter(id => this.jigNeedsSize(id)).forEach(id => { if (blank(c.jig_sizes[id])) put(k(`jig_sizes.${id}`), 'Ukuran jig wajib diisi.'); });
+            if (!c.visual_option_id || (c.visual_option_id === 'other' && blank(c.visual_other))) {
+                put(k('visual_option_id'), c.visual_option_id === 'other' ? 'Tulis visual lainnya.' : 'Visual wajib dicentang (atau isi Lainnya).');
+            }
+            put(k('actual_cutting'), blank(c.actual_cutting) ? 'Actual cutting wajib diisi.' : (/^\d+$/.test(String(c.actual_cutting)) ? null : 'Actual cutting harus angka bulat, tidak boleh negatif.'));
+            if (!c.compliance_ids.length && !(c.compliance_other_on && !blank(c.compliance_other))) {
+                put(k('compliance_option_ids'), c.compliance_other_on ? 'Tulis kontrol kepatuhan lainnya.' : 'Kontrol kepatuhan wajib dicentang minimal satu.');
+            }
+            if (this.hasPipe(c)) {
+                const url = String(c.pipe_photo_url || '').trim();
+                if (!c.pipe_photos.some(p => p.id) && !url) put(k('pipe_attachments'), 'Pengecekan visual pipa dicentang: wajib unggah foto atau isi link gambar.');
+                else if (url && !/^https?:\/\/\S+$/i.test(url)) put(k('pipe_photo_url'), 'Link gambar harus berupa URL lengkap, mis. https://…');
+            }
+            if (blank(c.problem)) put(k('problem'), 'Problem / keterangan wajib diisi.');
+        });
+        return e;
+    },
     save() {
         const n = (v) => this.clean(v);
         const dec = (v) => { const s = String(v ?? '').trim().replace(',', '.'); return s === '' || s === '-' ? null : s; };
+        if (this.uploading) { this.message = 'Tunggu, foto masih diunggah…'; return; }
+        const errors = this.clientErrors();
+        if (Object.keys(errors).length) { this.showErrors(errors); return; }
         this.submit({
             form_date: this.f.form_date, shift: Number(this.f.shift), area_id: n(this.f.area_id),
             substitute_for_id: n(this.f.substitute_for_id),
             checks: this.f.checks.map(c => ({
-                id: c.id || null, machine_id: n(c.machine_id), customer: n(c.customer), dimension: n(c.dimension),
+                id: c.id || null, check_time: n(c.check_time), machine_id: n(c.machine_id), customer: n(c.customer), dimension: n(c.dimension),
                 // planning lama (sekarang di Form Rekapan) hanya dikirim ulang bila ada, supaya tidak hilang saat diedit
                 planned_start: n(c.planned_start), planned_qty: n(c.planned_qty),
                 od_mm: dec(c.od_mm), d1: dec(c.d1), d2: dec(c.d2), d3: dec(c.d3), d4: dec(c.d4), thickness_mm: dec(c.thickness_mm),
@@ -1316,6 +1451,158 @@ Alpine.data('evaluationForm', (cfg) => ({
                 attachments: c.photos.filter(x => x.id).map(x => x.id),
                 pipe_attachments: this.hasPipe(c) ? c.pipe_photos.filter(x => x.id).map(x => x.id) : [],
                 pipe_photo_url: this.hasPipe(c) ? n((c.pipe_photo_url || '').trim()) : null,
+            })),
+        });
+    },
+}));
+
+/* Jam sekarang (WIB) dalam format HH:MM, default jam cek Form Daily Supervisor & Packing / Repair */
+const wibTime = () => {
+    try {
+        return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+    } catch (e) {
+        const d = new Date();
+        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+};
+
+/* Form Daily Supervisory Control Packing / Repair (PDR/PP/14) */
+Alpine.data('packingForm', (cfg) => ({
+    ...karuFormBase(cfg),
+    f: null,
+    init() {
+        const p = cfg.payload;
+        this.f = this.withDraft({
+            form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
+            shift: p?.shift || guessShift(),
+            packing_area: p?.packing_area || cfg.defaults?.packing_area || '',
+            substitute_for_id: p?.substitute_for_id || '',
+            checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c })),
+        });
+        this.f.checks = this.f.checks.map(c => {
+            const base = this.newCheck();
+            return { ...base, ...c, manpower: c.manpower?.length ? c.manpower : [''], option_photos: { ...base.option_photos, ...(c.option_photos || {}) } };
+        });
+        if (!this.f.checks.length) this.addCheck();
+        this.watchDraft();
+    },
+    isRepair() { return this.cfg.kind === 'repair'; },
+    /* Pengecekan baru: jam = jam sekarang (WIB); MP, PRO, NCR, customer, size, packaging, defect, alat bantu & departemen ikut dari pengecekan sebelumnya. */
+    newCheck(prev = null) {
+        return { id: null, check_time: wibTime(), manpower: prev?.manpower?.length ? [...prev.manpower] : [''], order_no: prev?.order_no || '',
+            ncr_no: prev?.ncr_no || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
+            od_mm: '', thickness_mm: '', ib_height_mm: '', l1: '', l2: '', l3: '', output_qty: '',
+            packaging_option_id: prev?.packaging_option_id || '', packaging_other: prev?.packaging_other || '', packaging_ok: null,
+            packing_type_ids: prev?.packing_type_ids ? [...prev.packing_type_ids] : [],
+            defect: prev?.defect || '', tool: prev?.tool || '',
+            department_ids: prev?.department_ids ? [...prev.department_ids] : [],
+            department_other_on: !!prev?.department_other_on, department_other: prev?.department_other || '',
+            ik_ok: null, ps_ok: null, compliance_ids: [], compliance_other_on: false, compliance_other: '',
+            problem: '', photos: [], pipe_photos: [], pipe_photo_url: '',
+            option_photos: Object.fromEntries((this.cfg.photoOptionIds || []).map(id => [id, []])) };
+    },
+    addCheck() {
+        const prev = this.f.checks[this.f.checks.length - 1];
+        this.f.checks.push(this.newCheck(prev));
+        const n = this.f.checks.length - 1;
+        this.$nextTick(() => document.getElementById('check-' + n)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    },
+    removeCheck(i) { if (confirm('Hapus pengecekan #' + (i + 1) + '?')) this.f.checks.splice(i, 1); },
+    togglePackingType(c, id, on) {
+        const rest = c.packing_type_ids.filter(x => String(x) !== String(id));
+        c.packing_type_ids = on ? [...rest, id] : rest;
+    },
+    toggleDepartment(c, id, on) {
+        const rest = c.department_ids.filter(x => String(x) !== String(id));
+        c.department_ids = on ? [...rest, id] : rest;
+    },
+    toggleCompliance(c, id, on) {
+        const rest = c.compliance_ids.filter(x => String(x) !== String(id));
+        c.compliance_ids = on ? [...rest, id] : rest;
+    },
+    hasPipe(c) { return !!this.cfg.visualPipeId && c.compliance_ids.map(String).includes(String(this.cfg.visualPipeId)); },
+    summary(c) {
+        const mp = c.manpower.map(m => (m || '').trim()).filter(Boolean);
+        return [c.check_time, c.order_no ? 'PRO ' + c.order_no : 'PRO belum diisi', mp.join(', ')].filter(Boolean).join(' · ');
+    },
+    /*
+     * Cek isian di HP dulu (sama dengan aturan server) supaya karu langsung tahu yang kurang, tanpa menunggu server.
+     * Server tetap memeriksa ulang semuanya.
+     */
+    clientErrors() {
+        const e = {}, repair = this.isRepair(), f = this.f;
+        const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
+        const blank = (v) => String(v ?? '').trim() === '';
+        if (!f.packing_area) put('packing_area', `Pilih area ${repair ? 'repair' : 'packing'} (Eksisting / Ekspansi).`);
+        f.checks.forEach((c, i) => {
+            const k = (field) => `checks.${i}.${field}`;
+            put(k('check_time'), blank(c.check_time) ? 'Jam cek wajib diisi.' : this.shiftTimeError(Number(f.shift), c.check_time));
+            if (!c.manpower.some(m => !blank(m))) put(k('manpower'), 'Nama MP wajib diisi.');
+            put(k('order_no'), blank(c.order_no) ? 'No. PRO wajib diisi.' : (/^\d+$/.test(String(c.order_no).trim()) ? null : 'No. PRO hanya boleh berisi angka.'));
+            if (repair && !blank(c.ncr_no) && !/^[A-Za-z0-9\/.\-]+$/.test(String(c.ncr_no).trim())) put(k('ncr_no'), 'No. NCR hanya boleh berisi huruf, angka, dan tanda - / .');
+            if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
+            if (blank(c.dimension)) put(k('dimension'), 'Size wajib diisi.');
+            [['od_mm', 'OD'], ['thickness_mm', 'Tebal'], ['l1', 'Ln1'], ['l2', 'Ln2'], ['l3', 'Ln3']].forEach(([key, label]) => put(k(key), this.decimalError(c[key], label)));
+            if (!repair) put(k('ib_height_mm'), this.decimalError(c.ib_height_mm, 'Tinggi IB', { required: false, allowMinus: true, positive: false }));
+            put(k('output_qty'), blank(c.output_qty) ? `${repair ? 'Hasil repair' : 'Hasil pack'} wajib diisi.` : (/^\d+$/.test(String(c.output_qty)) ? null : 'Hasil harus angka bulat, tidak boleh negatif.'));
+            if (repair) {
+                if (blank(c.defect)) put(k('defect'), 'Jenis problem / defect wajib diisi.');
+                if (blank(c.tool)) put(k('tool'), 'Alat bantu / bahan repair wajib diisi.');
+                if (!c.department_ids.length && !(c.department_other_on && !blank(c.department_other))) {
+                    put(k('department_ids'), c.department_other_on ? 'Tulis requesting departemen lainnya.' : 'Requesting departemen wajib dicentang minimal satu (atau isi Lainnya).');
+                }
+            } else {
+                if (!c.packaging_option_id || (c.packaging_option_id === 'other' && blank(c.packaging_other))) {
+                    put(k('packaging_option_id'), c.packaging_option_id === 'other' ? 'Tulis jenis packaging lain-lain.' : 'Jenis packaging wajib dipilih (atau isi Lain-lain).');
+                }
+                if (c.packaging_ok !== true && c.packaging_ok !== false) put(k('packaging_ok'), 'Pilih kondisi packaging OK / NG.');
+                if (!c.packing_type_ids.length) put(k('packing_type_ids'), 'Jenis packing wajib dicentang minimal satu.');
+            }
+            ['ik_ok', 'ps_ok'].forEach(key => { if (c[key] !== true && c[key] !== false) put(k(key), 'Pilih Sesuai / Tidak sesuai.'); });
+            if (!c.compliance_ids.length && !(c.compliance_other_on && !blank(c.compliance_other))) {
+                put(k('compliance_option_ids'), c.compliance_other_on ? 'Tulis kontrol kepatuhan lainnya.' : 'Kontrol kepatuhan wajib dicentang minimal satu.');
+            }
+            if (this.hasPipe(c)) {
+                const url = String(c.pipe_photo_url || '').trim();
+                if (!c.pipe_photos.some(p => p.id) && !url) put(k('pipe_attachments'), 'Pengecekan visual pipa dicentang: wajib unggah foto atau isi link gambar.');
+                else if (url && !/^https?:\/\/\S+$/i.test(url)) put(k('pipe_photo_url'), 'Link gambar harus berupa URL lengkap, mis. https://…');
+            }
+            if (blank(c.problem)) put(k('problem'), 'Keterangan / problem wajib diisi.');
+        });
+        return e;
+    },
+    save() {
+        const n = (v) => this.clean(v);
+        const dec = (v) => { const s = String(v ?? '').trim().replace(',', '.'); return s === '' || s === '-' ? null : s; };
+        const repair = this.isRepair();
+        if (this.uploading) { this.message = 'Tunggu, foto masih diunggah…'; return; }
+        const errors = this.clientErrors();
+        if (Object.keys(errors).length) { this.showErrors(errors); return; }
+        this.submit({
+            form_date: this.f.form_date, shift: Number(this.f.shift), packing_area: n(this.f.packing_area),
+            substitute_for_id: n(this.f.substitute_for_id),
+            checks: this.f.checks.map(c => ({
+                id: c.id || null, check_time: n(c.check_time),
+                manpower: c.manpower.map(m => (m || '').trim()).filter(Boolean),
+                order_no: n((c.order_no || '').trim()), ncr_no: repair ? n((c.ncr_no || '').trim()) : null,
+                customer: n(c.customer), dimension: n(c.dimension),
+                od_mm: dec(c.od_mm), thickness_mm: dec(c.thickness_mm), ib_height_mm: repair ? null : dec(c.ib_height_mm),
+                l1: dec(c.l1), l2: dec(c.l2), l3: dec(c.l3), output_qty: n(c.output_qty),
+                packaging_option_id: repair ? null : this.optVal(c.packaging_option_id),
+                packaging_other: !repair && c.packaging_option_id === 'other' ? n((c.packaging_other || '').trim()) : null,
+                packaging_ok: repair ? null : c.packaging_ok,
+                packing_type_ids: repair ? [] : c.packing_type_ids.map(Number),
+                defect: repair ? n((c.defect || '').trim()) : null, tool: repair ? n((c.tool || '').trim()) : null,
+                department_ids: repair ? c.department_ids.map(Number) : [],
+                department_other: repair && c.department_other_on ? n((c.department_other || '').trim()) : null,
+                ik_ok: c.ik_ok, ps_ok: c.ps_ok,
+                compliance_option_ids: c.compliance_ids.map(Number), compliance_other: c.compliance_other_on ? n(c.compliance_other) : null,
+                problem: n(c.problem),
+                attachments: c.photos.filter(x => x.id).map(x => x.id),
+                pipe_attachments: this.hasPipe(c) ? c.pipe_photos.filter(x => x.id).map(x => x.id) : [],
+                pipe_photo_url: this.hasPipe(c) ? n((c.pipe_photo_url || '').trim()) : null,
+                option_photos: Object.fromEntries(c.compliance_ids.filter(id => (this.cfg.photoOptionIds || []).map(String).includes(String(id)))
+                    .map(id => [id, (c.option_photos[id] || []).filter(x => x.id).map(x => x.id)])),
             })),
         });
     },

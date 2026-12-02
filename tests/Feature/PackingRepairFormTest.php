@@ -1,0 +1,311 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Attachment;
+use App\Models\FormOption;
+use App\Models\PackingCheck;
+use App\Models\PackingForm;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Testing\TestResponse;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use Tests\TestCase;
+
+class PackingRepairFormTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private function user(string $username, string $role = 'karu'): User
+    {
+        return User::create(['name' => ucfirst($username), 'username' => $username, 'password' => 'rahasia123', 'role' => $role, 'is_active' => true]);
+    }
+
+    private function option(string $group, string $label): int
+    {
+        return FormOption::where('group', $group)->where('label', $label)->value('id');
+    }
+
+    /** @return array<string, mixed> */
+    private function check(array $override = []): array
+    {
+        return $override + [
+            'check_time' => '09:15', 'manpower' => ['Agus'], 'order_no' => '408894', 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
+            'od_mm' => '10,02', 'thickness_mm' => '1,3', 'ib_height_mm' => null, 'l1' => '862,12', 'l2' => '862,1', 'l3' => 862, 'output_qty' => 500,
+            'packaging_option_id' => $this->option('packaging', 'Steelbox'), 'packaging_ok' => true, 'packing_type_ids' => [$this->option('packing_type', 'Packing Inline')],
+            'ik_ok' => true, 'ps_ok' => false,
+            'compliance_option_ids' => [$this->option('packing_compliance', 'Penggunaan APD')], 'problem' => 'Label miring',
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function repairCheck(array $override = []): array
+    {
+        return $this->check($override + [
+            'packaging_option_id' => null, 'packaging_ok' => null, 'packing_type_ids' => [],
+            'ncr_no' => 'NCR-031', 'defect' => 'karat luar', 'tool' => 'Gerinda',
+            'department_ids' => [$this->option('repair_department', 'Tubing')],
+            'compliance_option_ids' => [$this->option('repair_compliance', 'Instruksi kerja')],
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function payload(array $checks, array $header = []): array
+    {
+        return $header + ['form_date' => now()->toDateString(), 'shift' => 1, 'packing_area' => 'eksisting', 'checks' => $checks];
+    }
+
+    private function sheetFrom(TestResponse $response): Worksheet
+    {
+        $tmp = tempnam(sys_get_temp_dir(), 'pp14').'.xlsx';
+        file_put_contents($tmp, $response->streamedContent());
+
+        return IOFactory::load($tmp)->getSheet(0);
+    }
+
+    public function test_karu_fills_packing_form_with_required_fields_and_sees_it_on_the_day_page(): void
+    {
+        $karu = $this->user('ka044');
+        $date = now()->toDateString();
+
+        $this->actingAs($karu)->get(route('forms.packing.create', ['packing', 'date' => $date, 'area' => 'eksisting']))->assertOk()
+            ->assertSee('Jenis packaging')->assertSee('Area packing');
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([[]], ['packing_area' => null]))
+            ->assertStatus(422)->assertJsonValidationErrors([
+                'packing_area', 'checks.0.check_time', 'checks.0.manpower', 'checks.0.order_no', 'checks.0.customer', 'checks.0.dimension',
+                'checks.0.od_mm', 'checks.0.thickness_mm', 'checks.0.l1', 'checks.0.output_qty', 'checks.0.ik_ok', 'checks.0.ps_ok', 'checks.0.problem',
+            ])->assertJsonMissingValidationErrors(['checks.0.ib_height_mm', 'checks.0.attachments']);
+
+        // packing: 1 MP, jenis packaging & jenis packing wajib, Ln maks 2 angka di belakang koma
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check([
+            'manpower' => ['Agus', 'Budi'], 'packaging_option_id' => null, 'packing_type_ids' => [], 'l1' => '862,123',
+        ])]))->assertStatus(422)->assertJsonValidationErrors(['checks.0.manpower', 'checks.0.l1']);
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['packaging_ok' => null])]))
+            ->assertStatus(422)->assertJsonValidationErrors('checks.0.packaging_ok');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['packaging_option_id' => null, 'packing_type_ids' => []])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.packaging_option_id', 'checks.0.packing_type_ids']);
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['packaging_ok' => false])]))->assertOk()
+            ->assertJsonPath('redirect', route('forms.packing.sheet', ['packing', $date]));
+
+        $check = PackingCheck::sole();
+        $this->assertSame('packing', $check->form->kind);
+        $this->assertSame('09:15', substr($check->check_time, 0, 5));
+        $this->assertEquals([10.02, 862.12, 862.1, 862.0], [(float) $check->od_mm, (float) $check->l1, (float) $check->l2, (float) $check->l3]);
+        $this->assertNull($check->ib_height_mm, 'Tinggi IB boleh kosong');
+        $this->assertSame('Packing Inline', $check->packingTypeText());
+        $this->assertSame('Penggunaan APD', $check->complianceText());
+        $this->assertFalse($check->packaging_ok, 'Kondisi packaging NG');
+        $this->assertTrue($check->hasNonconformity());
+
+        $this->actingAs($karu)->get(route('forms.evaluation.day', $date))->assertOk()
+            ->assertSee(route('forms.packing.sheet', ['packing', $date]))->assertSee('1 pengecekan')->assertDontSee('Segera hadir');
+        $this->actingAs($karu)->get(route('forms.evaluation.index'))->assertOk()->assertSee(route('forms.evaluation.day', $date));
+        // lembar: semua area, bisa disaring per area packing
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date]))->assertOk()
+            ->assertSee('408894')->assertSee('Tidak sesuai')->assertSee('Eksisting')->assertDontSee('Export Excel');
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'eksisting']))->assertOk()->assertSee('408894');
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'ekspansi']))->assertOk()->assertDontSee('408894');
+    }
+
+    public function test_repair_allows_up_to_six_manpower_without_packaging_or_ib(): void
+    {
+        $karu = $this->user('ka044');
+        $seven = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+        $repair = fn (array $o = []) => $this->repairCheck($o + ['ib_height_mm' => '0,5']);
+
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$repair(['manpower' => $seven])], ['packing_area' => 'ekspansi']))
+            ->assertStatus(422)->assertJsonValidationErrors('checks.0.manpower')
+            ->assertJsonMissingValidationErrors(['checks.0.packaging_option_id', 'checks.0.packaging_ok', 'checks.0.packing_type_ids']);
+
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$repair(['manpower' => array_slice($seven, 0, 6)])], ['packing_area' => 'ekspansi']))
+            ->assertOk();
+
+        $check = PackingCheck::sole();
+        $this->assertSame('repair', $check->form->kind);
+        $this->assertSame('A, B, C, D, E, F', $check->manpowerText());
+        $this->assertNull($check->ib_height_mm, 'Tinggi IB tidak diisi pada repair');
+        $this->assertNull($check->packaging_option_id);
+    }
+
+    public function test_repair_needs_defect_tool_and_department_and_keeps_typed_values(): void
+    {
+        $karu = $this->user('ka044');
+
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['ncr_no' => null, 'defect' => null, 'tool' => ''])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect', 'checks.0.tool'])->assertJsonMissingValidationErrors('checks.0.ncr_no');
+        // requesting departemen wajib; kontrol kepatuhan repair punya daftar sendiri (pilihan packing ditolak)
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
+            'department_ids' => [], 'compliance_option_ids' => [$this->option('packing_compliance', 'Penggunaan APD')],
+        ])]))->assertStatus(422)->assertJsonValidationErrors(['checks.0.department_ids', 'checks.0.compliance_option_ids']);
+
+        // defect sesuai daftar (huruf besar/kecil bebas) disimpan sebagai pilihan; alat & departemen diketik sendiri (DLL)
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
+            'tool' => 'Amplas 400', 'department_ids' => [], 'department_other' => 'QC Incoming',
+            'compliance_option_ids' => [$this->option('repair_compliance', 'Penggunaan APD'), $this->option('repair_compliance', 'Instruksi kerja')],
+        ])]))->assertOk();
+
+        $check = PackingCheck::sole();
+        $this->assertSame('NCR-031', $check->ncr_no);
+        $this->assertSame($this->option('repair_type', 'Karat luar'), $check->repair_option_id);
+        $this->assertNull($check->repair_other);
+        $this->assertNull($check->repair_tool_option_id);
+        $this->assertSame('Amplas 400', $check->toolText());
+        $this->assertSame('Lainnya: QC Incoming', $check->departmentText());
+        $this->assertSame('Penggunaan APD, Instruksi kerja', $check->complianceText());
+    }
+
+    public function test_packing_compliance_photos_for_st_validation_are_optional(): void
+    {
+        $karu = $this->user('ka044');
+        $st = $this->option('packing_compliance', 'Validasi awal ST');
+        $periodic = $this->option('packing_compliance', 'Periodikal cek');
+        $photo = Attachment::create(['user_id' => $karu->id, 'path' => 'st.jpg']);
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check([
+            'compliance_option_ids' => [$st, $periodic], 'option_photos' => [$st => [$photo->id]],
+        ])]))->assertOk();
+
+        $check = PackingCheck::sole();
+        $this->assertSame([PackingCheck::optionPhotoPurpose($st)], $check->optionPhotos->pluck('purpose')->all());
+        $this->assertSame(['Validasi awal ST'], $check->optionPhotoGroups()->keys()->all());
+        $this->assertCount(0, $check->attachments, 'foto kepatuhan tidak tercampur dengan foto umum');
+    }
+
+    public function test_visual_pipe_compliance_needs_a_photo_or_link(): void
+    {
+        $karu = $this->user('ka044');
+        $pipe = $this->option('packing_compliance', FormOption::VISUAL_PIPE);
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe]])]))
+            ->assertStatus(422)->assertJsonValidationErrors('checks.0.pipe_attachments');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe], 'pipe_photo_url' => 'https://example.com/pipa.jpg'])]))
+            ->assertOk();
+    }
+
+    public function test_only_owner_edits_and_only_admin_exports_in_template_layout(): void
+    {
+        $karu = $this->user('ka044');
+        $other = $this->user('ka033');
+        $date = now()->toDateString();
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([
+            $this->repairCheck(['manpower' => ['Agus', 'Budi'], 'department_ids' => [$this->option('repair_department', 'Tubing'), $this->option('repair_department', 'Subcont')]]),
+            $this->repairCheck(['check_time' => '10:00', 'ps_ok' => true]),
+        ]))->assertOk();
+        $form = PackingForm::sole();
+        $form->load('checks');
+
+        $this->actingAs($other)->putJson(route('forms.packing.update', $form), $this->payload([$this->check()]))->assertForbidden();
+        $this->actingAs($other)->get(route('forms.packing.show', $form))->assertForbidden();
+        $this->actingAs($karu)->get(route('forms.packing.edit', $form))->assertOk();
+        $this->actingAs($karu)->get(route('forms.packing.sheet-export', ['repair', $date, 'eksisting']))->assertForbidden();
+
+        $admin = $this->user('adm', 'produksi');
+        $res = $this->actingAs($admin)->get(route('forms.packing.sheet-export', ['repair', $date, 'eksisting']))->assertOk();
+        $ws = $this->sheetFrom($res);
+        $this->assertSame('DAILY SUPERVISORY CONTROL KEPALA REGU MARKING REPAIR', $ws->getCell('A4')->getValue());
+        $this->assertSame('DEFECT & ALAT BANTU', $ws->getCell('K8')->getValue());
+        $this->assertSame("Defect: Karat luar\nAlat: Gerinda", $ws->getCell('K11')->getValue());
+        $this->assertSame('09:15', $ws->getCell('A11')->getFormattedValue());
+        $this->assertSame("Agus\nBudi", $ws->getCell('B11')->getValue());
+        $this->assertSame('Cust : RINNAI INDONESIA', $ws->getCell('C11')->getValue());
+        $this->assertSame('-', $ws->getCell('F11')->getValue());
+        $this->assertSame('PS : TDK Sesuai ✗', $ws->getCell('L12')->getValue());
+        $this->assertSame('DC2626', $ws->getStyle('L12')->getFont()->getColor()->getRGB());
+        $this->assertStringContainsString('No. PRO: 408894 · No. NCR: NCR-031', $ws->getCell('O11')->getValue());
+        $this->assertStringContainsString('Req. dept: Tubing, Subcont', $ws->getCell('O11')->getValue());
+        $this->assertSame('10:00', $ws->getCell('A13')->getFormattedValue());
+
+        // export semua area: area tiap pengecekan ditulis di keterangan bila lebih dari satu area
+        $this->actingAs($other)->postJson('/forms/packing/repair', $this->payload([
+            $this->repairCheck(['check_time' => '11:00', 'order_no' => '555']),
+        ], ['packing_area' => 'ekspansi']))->assertOk();
+        $ws = $this->sheetFrom($this->actingAs($admin)->get(route('forms.packing.sheet-export', ['repair', $date]))->assertOk());
+        $this->assertSame(': Eksisting, Ekspansi', $ws->getCell('L6')->getValue());
+        $this->assertStringContainsString('Area: Eksisting', $ws->getCell('O11')->getValue());
+        $this->assertStringContainsString('Area: Ekspansi', $ws->getCell('O15')->getValue());
+
+        // hapus satu pengecekan: kembali ke lembar yang sama
+        $this->actingAs($other)->delete(route('forms.packing.check.destroy', $form->checks->first()))->assertForbidden();
+        $this->actingAs($karu)->delete(route('forms.packing.check.destroy', $form->checks->first()))
+            ->assertRedirect(route('forms.packing.sheet', ['repair', $date]));
+        $this->assertSame(1, $form->checks()->count());
+    }
+
+    public function test_rejects_non_numeric_pro_time_outside_shift_and_zero_length_in_indonesian(): void
+    {
+        $karu = $this->user('ka044');
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check([
+            'order_no' => "4088'94", 'l1' => '0', 'l2' => '100001', 'customer' => 'PT <b>X</b>',
+        ])]))->assertStatus(422)
+            ->assertJsonPath('errors', [
+                'checks.0.order_no' => ['No. PRO hanya boleh berisi angka.'],
+                'checks.0.customer' => ['Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -'],
+                'checks.0.l1' => ['Ln1 harus lebih dari 0.'],
+                'checks.0.l2' => ['Ln2 maksimal 100000.'],
+            ]);
+
+        // shift 2 = 18:00–07:00: jam 10:18 ditolak, 06:30 (lewat tengah malam) diterima
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '10:18'])], ['shift' => 2]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.check_time' => 'Jam cek 10:18 di luar jam Shift 2 (18:00–07:00). Periksa jam atau shift.']);
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '06:30'])], ['shift' => 2]))->assertOk();
+    }
+
+    public function test_editing_keeps_check_ids_and_removes_only_dropped_checks(): void
+    {
+        $karu = $this->user('ka044');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([
+            $this->check(), $this->check(['check_time' => '10:00']), $this->check(['check_time' => '11:00']),
+        ]))->assertOk();
+        $form = PackingForm::sole();
+        [$first, $second, $third] = $form->checks->pluck('id')->all();
+
+        $this->actingAs($karu)->putJson(route('forms.packing.update', $form), $this->payload([
+            $this->check(['id' => $first, 'problem' => 'Diubah']),
+            $this->check(['id' => $third, 'check_time' => '11:00']),
+            $this->check(['check_time' => '12:00']),
+        ]))->assertOk();
+
+        $ids = $form->checks()->pluck('id')->all();
+        $this->assertSame([$first, $third], array_slice($ids, 0, 2), 'id pengecekan lama tetap');
+        $this->assertNotContains($second, $ids, 'pengecekan yang dibuang dihapus');
+        $this->assertSame('Diubah', PackingCheck::find($first)->problem);
+        $this->assertSame(3, PackingCheck::find($ids[2])->seq);
+    }
+
+    public function test_quotes_in_saved_text_cannot_break_delete_confirmation_or_become_excel_formulas(): void
+    {
+        $karu = $this->user('ka044');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['problem' => 'x'])]))->assertOk();
+        // data lama / masuk dari jalur lain tetap aman ditampilkan
+        PackingCheck::query()->update(['order_no' => "4088'94\");alert(1);//", 'problem' => '=HYPERLINK("http://evil","klik")']);
+        $form = PackingForm::sole();
+
+        $html = $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', now()->toDateString()]))->assertOk()->getContent();
+        $this->assertStringContainsString('@submit="if (!confirm($el.dataset.confirm)) $event.preventDefault()"', $html);
+        $this->assertStringNotContainsString("confirm('Hapus pengecekan", $html);
+        $this->assertStringContainsString('PRO 4088&#039;94&quot;);alert(1);//?', $html);
+
+        $ws = $this->sheetFrom($this->actingAs($this->user('adm', 'produksi'))->get(route('forms.packing.export', $form))->assertOk());
+        $this->assertSame('s', $ws->getCell('O11')->getDataType(), 'keterangan disimpan sebagai teks, bukan rumus');
+        $this->assertStringContainsString('=HYPERLINK', $ws->getCell('O11')->getValue());
+    }
+
+    public function test_packing_export_marks_ng_packaging_condition_red(): void
+    {
+        $karu = $this->user('ka044');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([
+            $this->check(['packaging_ok' => false]),
+            $this->check(['check_time' => '10:00']),
+        ]))->assertOk();
+
+        $ws = $this->sheetFrom($this->actingAs($this->user('adm', 'produksi'))->get(route('forms.packing.export', PackingForm::sole()))->assertOk());
+        $this->assertSame("Steelbox\nKondisi : NG ✗\nPacking Inline", (string) $ws->getCell('K11')->getValue());
+        $runs = $ws->getCell('K11')->getValue()->getRichTextElements();
+        $this->assertSame('DC2626', $runs[2]->getFont()->getColor()->getRGB());
+        $this->assertStringContainsString('Kondisi : OK ✓', (string) $ws->getCell('K13')->getValue());
+    }
+}

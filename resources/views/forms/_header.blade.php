@@ -30,14 +30,27 @@
                 @endforeach
             </div>
         </div>
-        <label class="block">
-            <span class="label">Area{{ $ctx['substituteAccount'] ? ' *' : '' }}</span>
-            <select class="input" x-model="f.area_id" :class="err('area_id') && 'is-invalid'" :data-error="err('area_id') ? 1 : null">
-                <option value="">{{ $ctx['substituteAccount'] ? 'Pilih area' : 'Semua area' }}</option>
-                @foreach ($areas as $a)<option value="{{ $a->id }}">{{ $a->name }}</option>@endforeach
-            </select>
-            <span class="field-err" x-text="err('area_id')"></span>
-        </label>
+        @isset($packingAreas)
+            {{-- Form Packing / Repair: area packing Eksisting / Ekspansi (bukan area mesin) --}}
+            <div>
+                <span class="label">{{ $packingAreaLabel ?? 'Area packing' }} *</span>
+                <div class="seg-lg" :class="err('packing_area') && 'is-invalid'" :data-error="err('packing_area') ? 1 : null">
+                    @foreach ($packingAreas as $key => $label)
+                        <button type="button" :class="f.packing_area === '{{ $key }}' && 'on'" @click="f.packing_area = '{{ $key }}'">{{ $label }}</button>
+                    @endforeach
+                </div>
+                <span class="field-err" x-text="err('packing_area')"></span>
+            </div>
+        @else
+            <label class="block">
+                <span class="label">Area{{ $ctx['substituteAccount'] ? ' *' : '' }}</span>
+                <select class="input" x-model="f.area_id" :class="err('area_id') && 'is-invalid'" :data-error="err('area_id') ? 1 : null">
+                    <option value="">{{ $ctx['substituteAccount'] ? 'Pilih area' : 'Semua area' }}</option>
+                    @foreach ($areas as $a)<option value="{{ $a->id }}">{{ $a->name }}</option>@endforeach
+                </select>
+                <span class="field-err" x-text="err('area_id')"></span>
+            </label>
+        @endisset
     </div>
     <label class="block">
         <span class="label">Menggantikan karu (opsional)</span>

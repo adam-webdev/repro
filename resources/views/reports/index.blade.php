@@ -53,7 +53,7 @@
             </div>
             <button type="button" class="btn btn-danger" @click="open = !open">Hapus data tanggal & shift ini</button>
             <form x-show="open" x-cloak method="POST" action="{{ route('imports.destroy-group') }}" class="w-full flex flex-wrap items-end gap-2 pt-2 border-t" style="border-color:var(--border)"
-                  @submit="if (!confirm('Hapus {{ $totals->c }} baris data {{ \Carbon\Carbon::parse($from)->format('d/m/Y') }} shift {{ request('shift') }}?')) $event.preventDefault()">
+                  data-confirm="Hapus {{ $totals->c }} baris data {{ \Carbon\Carbon::parse($from)->format('d/m/Y') }} shift {{ request('shift') }}?" @submit="if (!confirm($el.dataset.confirm)) $event.preventDefault()">
                 @csrf
                 <input type="hidden" name="date" value="{{ $from }}">
                 <input type="hidden" name="shift" value="{{ request('shift') }}">

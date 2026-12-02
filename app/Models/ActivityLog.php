@@ -19,6 +19,7 @@ class ActivityLog extends Model
         'user' => 'Akun pengguna',
         'production_form' => 'Form Rekapan',
         'evaluation_form' => 'Form Daily Supervisor',
+        'packing_form' => 'Form Packing / Repair',
         'production_data' => 'Data Produksi (import)',
         'sap_data' => 'Data SAP (import)',
     ];
@@ -105,6 +106,7 @@ class ActivityLog extends Model
         return match ($this->subject_type) {
             'production_form' => $this->subject_id ? route('forms.production.show', $this->subject_id) : null,
             'evaluation_form' => $this->subject_id ? route('forms.evaluation.show', $this->subject_id) : null,
+            'packing_form' => $this->subject_id ? route('forms.packing.show', $this->subject_id) : null,
             'employee' => $this->subject_id ? route('employees.edit', $this->subject_id) : null,
             'production_data' => $this->subject_key ? route('reports.index', [
                 'from' => strtok($this->subject_key, '|'), 'to' => strtok($this->subject_key, '|'),

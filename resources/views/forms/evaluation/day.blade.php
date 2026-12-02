@@ -35,14 +35,28 @@
             </div>
         @endforeach
 
-        {{-- Repair & Packing: form & data baru (proyek berikutnya), belum bisa dibuka --}}
-        @foreach ([['Repair', 'wrench'], ['Packing', 'package']] as [$name, $icon])
-            <div class="card h-full flex flex-col items-center justify-center text-center gap-2 p-6 min-h-[230px] opacity-60 cursor-not-allowed select-none"
-                 aria-disabled="true" title="{{ $name }}: segera hadir">
-                <span class="grid place-items-center w-14 h-14 rounded-2xl" style="background:var(--surface-2)"><x-icon :name="$icon" :size="26" /></span>
-                <span class="text-[22px] font-semibold leading-tight">{{ $name }}</span>
-                <span class="chip chip-muted">Segera hadir</span>
-                <span class="text-[12.5px]" style="color:var(--muted)">Form &amp; data {{ strtolower($name) }} sedang disiapkan</span>
+        {{-- Packing & Repair (PDR/PP/14): satu kotak per jenis; area packing (Eksisting / Ekspansi) dipilih di dalam form --}}
+        @foreach ($packingCards as $pc)
+            <div class="relative h-full">
+                <a href="{{ route('forms.packing.sheet', [$pc['kind'], $date->toDateString()]) }}"
+                   class="card h-full flex flex-col items-center justify-center text-center gap-2 p-6 min-h-[230px] transition hover:-translate-y-0.5 hover:shadow-lg focus-visible:outline-2 {{ $pc['checks'] ? '' : 'opacity-75' }}"
+                   style="{{ $pc['checks'] ? 'border-color:var(--ink-2)' : '' }}">
+                    <span class="grid place-items-center w-14 h-14 rounded-2xl" style="background:var(--surface-2)"><x-icon :name="$pc['icon']" :size="26" /></span>
+                    <span class="text-[22px] font-semibold leading-tight">{{ $pc['name'] }}</span>
+                    @if ($pc['checks'])
+                        <span class="chip chip-ok">{{ $pc['checks'] }} pengecekan</span>
+                        <span class="text-[12.5px]" style="color:var(--ink-2)">Shift {{ implode(', ', $pc['shifts']) }}</span>
+                    @else
+                        <span class="chip chip-muted">Belum ada pengecekan</span>
+                    @endif
+                    <span class="text-[12.5px] font-medium inline-flex items-center gap-1 mt-1" style="color:var(--ink-2)">Lihat detail <x-icon name="chevron-right" :size="15" /></span>
+                </a>
+                @if ($canCreate)
+                    <a href="{{ route('forms.packing.create', [$pc['kind'], 'date' => $date->toDateString()]) }}"
+                       class="icon-btn absolute top-3 right-3 z-10" title="Tambah {{ strtolower($pc['name']) }}" aria-label="Tambah {{ strtolower($pc['name']) }}">
+                        <x-icon name="plus" :size="18" />
+                    </a>
+                @endif
             </div>
         @endforeach
     </div>

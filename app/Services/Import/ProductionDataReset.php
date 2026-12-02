@@ -36,6 +36,7 @@ class ProductionDataReset
     public const FORM_TABLES = [
         'production_form_problems', 'production_form_items', 'production_forms',
         'evaluation_checks', 'evaluation_forms',
+        'packing_checks', 'packing_forms',
     ];
 
     /** @return list<string> */
@@ -114,7 +115,8 @@ class ProductionDataReset
             }
             DB::table('machine_standards')->where('source', '!=', 'manual')->delete();
             // customer dari form evaluasi & material dari std manual dipertahankan
-            DB::table('customers')->whereNotIn('id', DB::table('evaluation_checks')->whereNotNull('customer_id')->select('customer_id'))->delete();
+            DB::table('customers')->whereNotIn('id', DB::table('evaluation_checks')->whereNotNull('customer_id')->select('customer_id'))
+                ->whereNotIn('id', DB::table('packing_checks')->whereNotNull('customer_id')->select('customer_id'))->delete();
             DB::table('materials')->whereNotIn('id', DB::table('machine_standards')->whereNotNull('material_id')->select('material_id'))->delete();
         });
 

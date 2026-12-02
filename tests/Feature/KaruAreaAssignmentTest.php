@@ -43,7 +43,7 @@ class KaruAreaAssignmentTest extends TestCase
         return $header + [
             'form_date' => now()->toDateString(), 'shift' => 1,
             'checks' => [[
-                'machine_id' => $this->machine->id, 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
+                'check_time' => '10:00', 'machine_id' => $this->machine->id, 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
                 'd1' => 10, 'd2' => 10, 'd3' => 10, 'd4' => 10, 'thickness_mm' => 1.3, 'ib_height_mm' => 0.2, 'p1' => 862, 'p2' => 862, 'p3' => 862,
                 'jig_option_ids' => [FormOption::where('group', 'jig')->value('id')], 'visual_option_id' => FormOption::where('group', 'visual')->value('id'),
                 'compliance_option_ids' => [FormOption::where('group', 'compliance')->value('id')], 'actual_cutting' => 100, 'problem' => 'Tidak ada',

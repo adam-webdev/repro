@@ -104,7 +104,7 @@
                                         @if (\App\Services\KaruFormService::canEdit($user, $c->form))
                                             <a href="{{ route('forms.evaluation.edit', $c->form) }}" class="btn !h-8">Edit</a>
                                             <form method="POST" action="{{ route('forms.evaluation.check.destroy', $c) }}" x-data
-                                                  @submit="if (!confirm('Hapus pengecekan jam {{ $c->check_time ? substr($c->check_time, 0, 5) : '' }} di mesin {{ $c->machine?->code }}? Riwayatnya tetap tersimpan.')) $event.preventDefault()">
+                                                  data-confirm="Hapus pengecekan jam {{ $c->check_time ? substr($c->check_time, 0, 5) : '' }} di mesin {{ $c->machine?->code }}? Riwayatnya tetap tersimpan." @submit="if (!confirm($el.dataset.confirm)) $event.preventDefault()">
                                                 @csrf @method('DELETE')
                                                 <button class="btn btn-danger !h-8 w-full">Hapus</button>
                                             </form>

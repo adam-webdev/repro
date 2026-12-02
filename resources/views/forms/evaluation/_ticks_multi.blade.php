@@ -1,11 +1,20 @@
 {{-- Kontrol kepatuhan pada baris pengecekan `c`: boleh centang lebih dari satu (+ Lainnya dengan teks).
      "Pengecekan visual pipa" dicentang → wajib unggah foto atau isi link gambar. --}}
 <div class="space-y-1">
-    <template x-for="o in opts('compliance')" :key="o.id">
-        <label class="tick">
-            <input type="checkbox" :checked="c.compliance_ids.map(String).includes(String(o.id))" @change="toggleCompliance(c, o.id, $event.target.checked)">
-            <span x-text="o.label"></span>
-        </label>
+    <template x-for="o in opts('{{ $group ?? 'compliance' }}')" :key="o.id">
+        <div>
+            <label class="tick">
+                <input type="checkbox" :checked="c.compliance_ids.map(String).includes(String(o.id))" @change="toggleCompliance(c, o.id, $event.target.checked)">
+                <span x-text="o.label"></span>
+            </label>
+            {{-- Validasi awal ST / Periodikal cek (packing): boleh disertai foto, tidak wajib --}}
+            <template x-if="(cfg.photoOptionIds || []).map(String).includes(String(o.id)) && c.compliance_ids.map(String).includes(String(o.id)) && c.option_photos?.[o.id]">
+                <div class="ml-7 mb-1">
+                    <div class="text-[11.5px] mb-1" style="color:var(--muted)">Foto <span x-text="o.label"></span> (opsional)</div>
+                    @include('forms.evaluation._photo_strip', ['row' => 'c.option_photos', 'keyJs' => 'o.id'])
+                </div>
+            </template>
+        </div>
     </template>
     <label class="tick">
         <input type="checkbox" x-model="c.compliance_other_on">

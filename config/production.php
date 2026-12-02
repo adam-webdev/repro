@@ -262,6 +262,18 @@ return [
         ],
         'visual' => ['OK', 'NG', 'Perlu tindak lanjut'],
         'jig' => ['JIG In', 'JIG Out', 'JIG Panjang', 'JIG Go/Nogo'],
+        // Form Packing / Repair (PDR/PP/14)
+        'packaging' => ['Steelbox', 'Kardus', 'Polybox', 'Karung', 'Hexa'], // + "Lain-lain" (isi manual)
+        'packing_type' => ['Item cek 100%', 'Packing Offline', 'Packing Inline'],
+        'packing_compliance' => ['Penggunaan APD', '5R Area', 'Pengecekan visual pipa', 'Validasi awal ST', 'Periodikal cek'],
+        // Repair: jenis problem / defect & alat bantu bisa dicari atau diketik sendiri (DLL)
+        'repair_compliance' => ['Penggunaan APD', '5R Area', 'Instruksi kerja', 'Kedisiplinan', 'Pengecekan visual pipa'],
+        'repair_type' => [
+            'Karat luar', 'Karat dalam', 'Karat luar & dalam', 'Baret, scratch & dent', 'Dent smaco', 'Diameter over',
+            'Panjang over', 'Panjang minus', 'IB tinggi', 'Cacat material', 'Welding ngetril',
+        ],
+        'repair_tool' => ['Sender', 'Reamer', 'Gerinda', 'Scottbrite', 'Majun', 'RPO'],
+        'repair_department' => ['Tubing', 'Reprocessing', 'Warehouse', 'Return customer', 'Subcont'], // + Lainnya (isi manual)
     ],
 
     // Kontak Admin Master untuk reset password (link "Lupa password?" di halaman login)

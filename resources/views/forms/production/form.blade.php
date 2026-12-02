@@ -46,17 +46,14 @@
                                 <template x-for="t in cfg.machineTypes" :key="t.key"><option :value="t.key" x-text="t.label" :selected="t.key === it.machine_type"></option></template>
                             </select>
                         </label>
-                        <label class="block">
+                        <div class="block">
                             <span class="label">Mesin *</span>
-                            <select class="input" x-model="it.machine_id" @change="pickMachine(it)" :class="err(`items.${i}.machine_id`) && 'is-invalid'" :data-error="err(`items.${i}.machine_id`) ? 1 : null">
-                                <option value="">Pilih mesin</option>
-                                <template x-for="m in machinesFor(it)" :key="m.id"><option :value="m.id" x-text="m.code" :selected="String(m.id) === String(it.machine_id)"></option></template>
-                            </select>
+                            @include('forms._machine_search', ['model' => 'it.machine_id', 'list' => 'machinesFor(it)', 'error' => '`items.${i}.machine_id`', 'onPick' => 'pickMachine(it)'])
                             <span class="field-err" x-text="err(`items.${i}.machine_id`)"></span>
-                        </label>
+                        </div>
                         <label class="block">
                             <span class="label">No. PRO *</span>
-                            <input class="input" x-model="it.order_no" inputmode="numeric" maxlength="20" placeholder="No. order, mis. 408894" :class="err(`items.${i}.order_no`) && 'is-invalid'" :data-error="err(`items.${i}.order_no`) ? 1 : null">
+                            <input class="input" x-model="it.order_no" inputmode="numeric" maxlength="20" placeholder="No. order, mis. 408894" @input="it.order_no = $event.target.value.replace(/\D+/g, ''); $event.target.value = it.order_no" :class="err(`items.${i}.order_no`) && 'is-invalid'" :data-error="err(`items.${i}.order_no`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.order_no`)"></span>
                         </label>
                         <label class="block">

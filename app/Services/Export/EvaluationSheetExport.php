@@ -6,6 +6,7 @@ use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
@@ -153,8 +154,8 @@ class EvaluationSheetExport
             }
         }
         $ws->setCellValue("B{$r}", $c->machine?->code);
-        $ws->setCellValue("C{$r}", 'Cust : '.($c->customer?->name ?? ''));
-        $ws->setCellValue("C{$r2}", 'Size : '.($c->dimension ?? ''));
+        $this->text($ws, "C{$r}", 'Cust : '.($c->customer?->name ?? ''));
+        $this->text($ws, "C{$r2}", 'Size : '.($c->dimension ?? ''));
 
         foreach (['D' => $c->d1, 'E' => $c->d2, 'F' => $c->d3, 'G' => $c->d4, 'H' => $c->thickness_mm, 'I' => $c->ib_height_mm] as $col => $v) {
             $ws->setCellValue("{$col}{$r}", $num($v));
@@ -187,7 +188,7 @@ class EvaluationSheetExport
             }
         }
         if ($inOut) {
-            $ws->setCellValue("K{$r}", 'In/Out : '.self::TICK.' '.implode(', ', $inOut));
+            $this->text($ws, "K{$r}", 'In/Out : '.self::TICK.' '.implode(', ', $inOut));
         }
         if ($panjang) {
             $ws->setCellValue("K{$r2}", 'Panjang : '.self::TICK);
@@ -199,10 +200,10 @@ class EvaluationSheetExport
             $notes[] = 'Jig: '.implode(', ', $others);
         }
 
-        $ws->setCellValue("L{$r}", $c->visual?->label ?? $c->visual_other);
+        $this->text($ws, "L{$r}", $c->visual?->label ?? $c->visual_other);
         $ws->setCellValue("M{$r}", $c->actual_cutting);
         $compliance = $c->complianceText();
-        $ws->setCellValue("N{$r}", $compliance ? self::TICK.' '.$compliance : null);
+        $this->text($ws, "N{$r}", $compliance ? self::TICK.' '.$compliance : null);
 
         // Kolom planning tidak ada di lembar kertas: dicatat di keterangan
         if ($c->planned_start || $c->planned_qty !== null) {
@@ -221,7 +222,7 @@ class EvaluationSheetExport
         foreach ($c->pipePhotoLinks() as $url) {
             $notes[] = 'Foto visual pipa: '.$url;
         }
-        $ws->setCellValue("P{$r}", $notes ? implode("\n", $notes) : null);
+        $this->text($ws, "P{$r}", $notes ? implode("\n", $notes) : null);
 
         foreach (["C{$r}", "C{$r2}", "N{$r}", "P{$r}", "L{$r}"] as $cell) {
             $ws->getStyle($cell)->getAlignment()->setWrapText(true)->setVertical('center');
@@ -229,5 +230,18 @@ class EvaluationSheetExport
         foreach (['A', 'B', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'L', 'M'] as $col) {
             $ws->getStyle("{$col}{$r}")->getAlignment()->setHorizontal('center')->setVertical('center');
         }
+    }
+
+    /**
+     * Teks isian karu selalu ditulis sebagai teks biasa, supaya isian yang diawali "=" tidak dijalankan Excel sebagai rumus.
+     */
+    private function text(Worksheet $ws, string $cell, ?string $value): void
+    {
+        if ($value === null || $value === '') {
+            $ws->setCellValue($cell, null);
+
+            return;
+        }
+        $ws->setCellValueExplicit($cell, $value, DataType::TYPE_STRING);
     }
 }

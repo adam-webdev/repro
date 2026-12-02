@@ -6,6 +6,7 @@ use App\Models\ActivityLog;
 use App\Models\Area;
 use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
+use App\Models\PackingForm;
 use App\Models\User;
 use App\Services\Export\EvaluationSheetExport;
 use App\Services\KaruFormService;
@@ -38,15 +39,24 @@ class EvaluationFormController extends Controller
         $to = $request->input('to') ?: now()->toDateString();
         $from = $request->input('from') ?: now()->subDays(29)->toDateString();
 
-        $days = DB::table('evaluation_forms as f')
-            ->join('evaluation_checks as c', 'c.evaluation_form_id', '=', 'f.id')
-            ->whereNull('f.deleted_at')
-            ->whereBetween('f.form_date', [$from, $to])
+        // satu baris = satu pengecekan, dari Form Daily Supervisor dan (bila tidak difilter area mesin) Form Packing / Repair
+        $filter = fn ($q) => $q->whereNull('f.deleted_at')->whereDate('f.form_date', '>=', $from)->whereDate('f.form_date', '<=', $to)
             ->when($request->filled('shift'), fn ($q) => $q->where('f.shift', $request->integer('shift')))
+            ->when($request->filled('user_id') && $user->role !== 'karu', fn ($q) => $q->where('f.user_id', $request->integer('user_id')));
+        $checks = DB::table('evaluation_forms as f')
+            ->join('evaluation_checks as c', 'c.evaluation_form_id', '=', 'f.id')
+            ->tap($filter)
             ->when($request->filled('area_id'), fn ($q) => $q->where('f.area_id', $request->integer('area_id')))
-            ->when($request->filled('user_id') && $user->role !== 'karu', fn ($q) => $q->where('f.user_id', $request->integer('user_id')))
-            ->selectRaw('f.form_date, COUNT(c.id) checks, COUNT(DISTINCT f.user_id) karus, COUNT(DISTINCT COALESCE(f.area_id, 0)) areas, COUNT(DISTINCT f.shift) shifts')
-            ->groupBy('f.form_date')->orderByDesc('f.form_date')
+            ->selectRaw('f.form_date, f.user_id, f.shift, CAST(COALESCE(f.area_id, 0) AS CHAR) area_key');
+        if (! $request->filled('area_id')) {
+            $checks->unionAll(DB::table('packing_forms as f')
+                ->join('packing_checks as c', 'c.packing_form_id', '=', 'f.id')
+                ->tap($filter)
+                ->selectRaw('f.form_date, f.user_id, f.shift, f.packing_area area_key'));
+        }
+        $days = DB::query()->fromSub($checks, 'x')
+            ->selectRaw('form_date, COUNT(*) checks, COUNT(DISTINCT user_id) karus, COUNT(DISTINCT area_key) areas, COUNT(DISTINCT shift) shifts')
+            ->groupBy('form_date')->orderByDesc('form_date')
             ->paginate(31)->withQueryString();
 
         return view('forms.evaluation.index', [
@@ -77,9 +87,21 @@ class EvaluationFormController extends Controller
             $cards->push(['key' => self::NO_AREA, 'name' => 'Tanpa area', 'stat' => $stats->get(0)]);
         }
 
+        // Packing & Repair: jumlah pengecekan per area packing (Eksisting / Ekspansi)
+        $packing = DB::table('packing_forms as f')
+            ->join('packing_checks as c', 'c.packing_form_id', '=', 'f.id')
+            ->whereNull('f.deleted_at')->whereDate('f.form_date', $date)
+            ->selectRaw('f.kind, COUNT(c.id) checks, GROUP_CONCAT(DISTINCT f.shift) shifts')
+            ->groupBy('f.kind')->get()->keyBy('kind');
+
         return view('forms.evaluation.day', [
             'date' => Carbon::parse($date),
             'cards' => $cards,
+            'packingCards' => collect(PackingForm::KINDS)->map(fn (string $name, string $kind) => [
+                'kind' => $kind, 'name' => $name, 'icon' => $kind === 'repair' ? 'wrench' : 'package',
+                'checks' => (int) ($packing[$kind]->checks ?? 0),
+                'shifts' => collect(explode(',', (string) ($packing[$kind]->shifts ?? '')))->filter()->sort()->values()->all(),
+            ])->values(),
             'canCreate' => $request->user()->hasRole('karu'),
         ]);
     }

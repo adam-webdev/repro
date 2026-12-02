@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\KaruFormService;
 use App\Services\MonitoringDailyService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Entity\Style\Style;
@@ -19,6 +20,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 /** Form Rekapan (dulu Form Produksi) yang diisi Karu. */
 class ProductionFormController extends Controller
 {
+    /** Filter halaman daftar yang dibawa kembali setelah hapus. */
+    private const LIST_FILTERS = ['from', 'to', 'shift', 'area_id', 'user_id', 'machine_id', 'page'];
+
     public function __construct(private KaruFormService $service) {}
 
     public function index(Request $request)
@@ -30,6 +34,10 @@ class ProductionFormController extends Controller
             ->with(['user.employee', 'area', 'creator', 'updater', 'items.machine:id,code', 'items.problems', 'items' => fn ($q) => $q->withCount('attachments')])
             ->orderByDesc('form_date')->orderByDesc('shift')->orderByDesc('id')
             ->paginate(25)->withQueryString();
+        // halaman terakhir habis setelah dihapus -> pindah ke halaman terakhir yang masih ada isinya
+        if ($forms->isEmpty() && $forms->currentPage() > 1) {
+            return redirect($forms->url($forms->lastPage()));
+        }
 
         return view('forms.production.index', [
             'forms' => $forms, 'from' => $from, 'to' => $to,
@@ -148,7 +156,31 @@ class ProductionFormController extends Controller
         abort_unless(KaruFormService::canEdit($request->user(), $form), 403);
         $this->service->delete($request, $form);
 
-        return redirect()->route('forms.production.index')->with('success', 'Form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+        return redirect($this->listUrl($request))->with('success', 'Form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+    }
+
+    /** Hapus beberapa form sekaligus (ceklis di daftar), lalu kembali ke daftar dengan filter yang sama. */
+    public function destroyMany(Request $request): RedirectResponse
+    {
+        $data = $request->validate(
+            ['ids' => ['required', 'array', 'max:100'], 'ids.*' => ['integer', 'distinct']],
+            ['ids.required' => 'Pilih minimal satu form yang akan dihapus.'],
+        );
+        $forms = ProductionForm::whereIn('id', $data['ids'])->get();
+        abort_if($forms->contains(fn (ProductionForm $form) => ! KaruFormService::canEdit($request->user(), $form)), 403,
+            'Anda hanya bisa menghapus form yang Anda input sendiri.');
+
+        foreach ($forms as $form) {
+            $this->service->delete($request, $form);
+        }
+
+        return redirect($this->listUrl($request))->with('success', $forms->count().' form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+    }
+
+    /** Daftar Form Rekapan dengan filter (tanggal, shift, area, ...) dan halaman yang sedang dibuka. */
+    private function listUrl(Request $request): string
+    {
+        return route('forms.production.index', array_filter($request->only(self::LIST_FILTERS), fn ($v) => $v !== null && $v !== ''));
     }
 
     /**
