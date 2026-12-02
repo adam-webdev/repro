@@ -18,7 +18,7 @@
     <div class="alert alert-info text-[13px]">
         <x-icon name="info" :size="16" />
         <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b>, <b>Keterangan</b> dan foto (opsional); bila Reject diisi, <b>alasan reject</b> wajib.
-            <b>Start jam &amp; qty planning</b> dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
+            <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
     </div>
 
     <template x-for="(it, i) in f.items" :key="i">
@@ -63,8 +63,8 @@
                         </label>
                         <div class="grid grid-cols-2 gap-3">
                             <label class="block min-w-0">
-                                <span class="label">Start jam planning *</span>
-                                <input type="time" class="input" x-model="it.planned_start" :class="err(`items.${i}.planned_start`) && 'is-invalid'" :data-error="err(`items.${i}.planned_start`) ? 1 : null">
+                                <span class="label">Start jam planning (WIB) *</span>
+                                <input type="time" class="input" x-model="it.planned_start" @input="it.auto_time = false" :class="err(`items.${i}.planned_start`) && 'is-invalid'" :data-error="err(`items.${i}.planned_start`) ? 1 : null">
                                 <span class="field-err" x-text="err(`items.${i}.planned_start`)"></span>
                             </label>
                             <label class="block min-w-0">

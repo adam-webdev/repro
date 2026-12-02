@@ -17,8 +17,8 @@ class FormOption extends Model
         'repair_department' => 'Requesting Departemen / Original Problem',
     ];
 
-    /** Kontrol kepatuhan packing yang boleh disertai foto (tidak wajib). */
-    public const PHOTO_OPTIONAL = ['Validasi awal ST', 'Periodikal cek'];
+    /** Pilihan "Lain-lain" pada jenis problem / defect repair (diikuti isian teks). */
+    public const OTHER = 'Lain-lain';
 
     /** Kontrol kepatuhan yang wajib disertai foto / link gambar pipa. */
     public const VISUAL_PIPE = 'Pengecekan visual pipa';
@@ -40,16 +40,6 @@ class FormOption extends Model
     public static function visualPipeId(string $group = 'compliance'): ?int
     {
         return static::where('group', $group)->where('label', self::VISUAL_PIPE)->value('id');
-    }
-
-    /**
-     * Id kontrol kepatuhan yang boleh disertai foto opsional (Validasi awal ST, Periodikal cek).
-     *
-     * @return list<int>
-     */
-    public static function photoOptionalIds(string $group = 'packing_compliance'): array
-    {
-        return static::where('group', $group)->whereIn('label', self::PHOTO_OPTIONAL)->pluck('id')->map(fn ($id) => (int) $id)->all();
     }
 
     public function downtimeReason()

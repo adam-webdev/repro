@@ -367,7 +367,7 @@ class KaruFormService
             'customers' => Customer::orderBy('name')->pluck('name'),
             'complianceGroup' => $complianceGroup,
             'visualPipeId' => FormOption::visualPipeId($complianceGroup),
-            'photoOptionIds' => $kind === 'repair' ? [] : FormOption::photoOptionalIds($complianceGroup),
+            'otherLabel' => FormOption::OTHER,
         ];
     }
 
@@ -396,10 +396,10 @@ class KaruFormService
 
     /**
      * Simpan Form Packing / Repair. Jam cek diisi karu (otomatis terisi jam sekarang, bisa diubah).
-     * Packing: 1 MP, jenis & kondisi packaging (OK / NG) dan jenis packing wajib, Tinggi IB boleh kosong ("-"),
-     *          foto Validasi awal ST / Periodikal cek opsional.
-     * Repair: 1–6 MP, tanpa jenis packaging / jenis packing / Tinggi IB; No. NCR opsional; jenis problem / defect,
-     *         alat bantu (pilih dari daftar atau ketik sendiri) dan requesting departemen wajib.
+     * Packing: 1 MP, jenis & kondisi packaging (OK / NG), jenis packing dan kesesuaian proses IK / PS wajib, Tinggi IB boleh kosong ("-").
+     * Repair: 1–6 MP, tanpa jenis packaging / jenis packing / Tinggi IB / kesesuaian proses IK / PS; No. NCR opsional; jenis problem / defect
+     *         (pilih dari daftar, atau "Lain-lain" + isian), alat bantu (centang, boleh lebih dari 1, + Lain-lain)
+     *         dan requesting departemen wajib.
      */
     public function savePacking(Request $request, string $kind, ?PackingForm $form = null): PackingForm
     {
@@ -428,12 +428,15 @@ class KaruFormService
             'checks.*.packing_type_ids' => 'nullable|array|max:10',
             'checks.*.packing_type_ids.*' => 'integer',
             'checks.*.defect' => [Rule::requiredIf($isRepair), 'nullable', 'string', 'max:150'],
-            'checks.*.tool' => [Rule::requiredIf($isRepair), 'nullable', 'string', 'max:150'],
+            'checks.*.defect_other' => 'nullable|string|max:150',
+            'checks.*.tool_ids' => 'nullable|array|max:20',
+            'checks.*.tool_ids.*' => 'integer',
+            'checks.*.tool_other' => 'nullable|string|max:150',
             'checks.*.department_ids' => 'nullable|array|max:10',
             'checks.*.department_ids.*' => 'integer',
             'checks.*.department_other' => 'nullable|string|max:150',
-            'checks.*.ik_ok' => 'required|boolean',
-            'checks.*.ps_ok' => 'required|boolean',
+            'checks.*.ik_ok' => [Rule::requiredIf(! $isRepair), 'nullable', 'boolean'],
+            'checks.*.ps_ok' => [Rule::requiredIf(! $isRepair), 'nullable', 'boolean'],
             'checks.*.compliance_option_ids' => 'nullable|array|max:20',
             'checks.*.compliance_option_ids.*' => 'integer',
             'checks.*.compliance_other' => 'nullable|string|max:150',
@@ -443,12 +446,10 @@ class KaruFormService
             'checks.*.pipe_attachments' => 'nullable|array|max:20',
             'checks.*.pipe_attachments.*' => 'integer',
             'checks.*.pipe_photo_url' => 'nullable|url|max:500',
-            'checks.*.option_photos' => 'nullable|array|max:5',
-            'checks.*.option_photos.*' => 'array|max:10',
-            'checks.*.option_photos.*.*' => 'integer',
         ], $this->messages() + [
             'packing_area.required' => 'Pilih area packing (Eksisting / Ekspansi).',
             'checks.*.packaging_ok.required' => 'Pilih kondisi packaging OK / NG.',
+            'checks.*.defect.required' => 'Pilih jenis problem / defect.',
             'checks.*.manpower.required' => 'Nama MP wajib diisi.',
             'checks.*.manpower.max' => 'Nama MP maksimal :max orang.',
             'checks.*.ik_ok.required' => 'Pilih Sesuai / Tidak sesuai.',
@@ -460,16 +461,30 @@ class KaruFormService
         $complianceGroup = self::packingComplianceGroup($kind);
         $visualPipeId = FormOption::visualPipeId($complianceGroup);
         $pipeOn = fn (array $c) => $visualPipeId && in_array($visualPipeId, array_map('intval', $c['compliance_option_ids'] ?? []), true);
-        // foto opsional Validasi awal ST / Periodikal cek: hanya untuk opsi itu yang dicentang
-        $photoOptionIds = $isRepair ? [] : FormOption::photoOptionalIds($complianceGroup);
-        $optionPhotos = fn (array $c) => collect($c['option_photos'] ?? [])
-            ->filter(fn ($ids, $id) => in_array((int) $id, $photoOptionIds, true) && in_array((int) $id, array_map('intval', $c['compliance_option_ids'] ?? []), true));
+        // jenis defect: harus salah satu pilihan, atau "Lain-lain" disertai isian
+        $defects = FormOption::where('group', 'repair_type')->pluck('id', 'label')->mapWithKeys(fn ($id, $label) => [mb_strtolower(trim($label)) => (int) $id]);
+        $isOtherDefect = fn (array $c) => mb_strtolower(trim((string) ($c['defect'] ?? ''))) === mb_strtolower(FormOption::OTHER);
         $errors = [];
         foreach ($d['checks'] as $i => $c) {
             if ($msg = self::shiftTimeError((int) $d['shift'], $c['check_time'])) {
                 $errors["checks.$i.check_time"] = $msg;
             }
             if ($isRepair) {
+                if ($isOtherDefect($c)) {
+                    if (blank($c['defect_other'] ?? null)) {
+                        $errors["checks.$i.defect"] = 'Jenis problem Lain-lain: tulis jenis problemnya.';
+                    }
+                } elseif (! isset($defects[mb_strtolower(trim((string) $c['defect']))])) {
+                    $errors["checks.$i.defect"] = 'Pilih jenis problem / defect dari daftar (atau Lain-lain).';
+                }
+                if (empty($c['tool_ids']) && blank($c['tool_other'] ?? null)) {
+                    $errors["checks.$i.tool_ids"] = 'Alat bantu / bahan repair wajib dicentang minimal satu (atau isi Lain-lain).';
+                }
+                foreach ($c['tool_ids'] ?? [] as $id) {
+                    if (! $inGroup($id, 'repair_tool')) {
+                        $errors["checks.$i.tool_ids"] = 'Pilihan tidak valid.';
+                    }
+                }
                 if (empty($c['department_ids']) && blank($c['department_other'] ?? null)) {
                     $errors["checks.$i.department_ids"] = 'Requesting departemen wajib dicentang minimal satu (atau isi Lainnya).';
                 }
@@ -512,20 +527,7 @@ class KaruFormService
 
         $before = $form?->snapshot();
 
-        // jenis defect & alat bantu: teks yang sama dengan pilihan disimpan sebagai pilihan, selain itu sebagai isian manual (DLL)
-        $optionByLabel = fn (string $group) => FormOption::where('group', $group)->pluck('id', 'label')->mapWithKeys(fn ($id, $label) => [mb_strtolower(trim($label)) => (int) $id]);
-        $defects = $optionByLabel('repair_type');
-        $tools = $optionByLabel('repair_tool');
-        $pick = function ($map, ?string $text): array {
-            $text = trim((string) $text);
-            if ($text === '') {
-                return [null, null];
-            }
-
-            return isset($map[mb_strtolower($text)]) ? [$map[mb_strtolower($text)], null] : [null, $text];
-        };
-
-        return DB::transaction(function () use ($request, $kind, $isRepair, $form, $d, $before, $pipeOn, $optionPhotos, $defects, $tools, $pick) {
+        return DB::transaction(function () use ($request, $kind, $isRepair, $form, $d, $before, $pipeOn, $defects, $isOtherDefect) {
             $user = $request->user();
             $form ??= new PackingForm(['kind' => $kind, 'user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
@@ -542,8 +544,8 @@ class KaruFormService
             $form->checks()->whereNotIn('id', $keptIds)->delete();
             foreach (array_values($d['checks']) as $i => $c) {
                 $customerName = Customer::normalizeName($c['customer'] ?? null);
-                [$defectId, $defectOther] = $isRepair ? $pick($defects, $c['defect'] ?? null) : [null, null];
-                [$toolId, $toolOther] = $isRepair ? $pick($tools, $c['tool'] ?? null) : [null, null];
+                $otherDefect = $isRepair && $isOtherDefect($c);
+                $defectId = $isRepair && ! $otherDefect ? $defects[mb_strtolower(trim((string) $c['defect']))] : null;
                 $check = $existing->get((int) ($c['id'] ?? 0)) ?? $form->checks()->make();
                 $check->fill([
                     'seq' => $i + 1,
@@ -560,10 +562,10 @@ class KaruFormService
                     'packaging_option_id' => $isRepair ? null : ($c['packaging_option_id'] ?? null),
                     'packaging_other' => $isRepair || ! empty($c['packaging_option_id']) ? null : ($c['packaging_other'] ?? null),
                     'packaging_ok' => $isRepair ? null : (bool) $c['packaging_ok'],
-                    'repair_option_id' => $defectId, 'repair_other' => $defectOther,
-                    'repair_tool_option_id' => $toolId, 'repair_tool_other' => $toolOther,
+                    'repair_option_id' => $defectId, 'repair_other' => $otherDefect ? trim($c['defect_other']) : null,
+                    'repair_tool_other' => $isRepair && filled($c['tool_other'] ?? null) ? trim($c['tool_other']) : null,
                     'department_other' => $isRepair ? ($c['department_other'] ?? null) : null,
-                    'ik_ok' => (bool) $c['ik_ok'], 'ps_ok' => (bool) $c['ps_ok'],
+                    'ik_ok' => $isRepair ? null : (bool) $c['ik_ok'], 'ps_ok' => $isRepair ? null : (bool) $c['ps_ok'],
                     'compliance_other' => $c['compliance_other'] ?? null,
                     'pipe_photo_url' => $pipeOn($c) ? ($c['pipe_photo_url'] ?? null) : null,
                     'problem' => $c['problem'],
@@ -571,11 +573,9 @@ class KaruFormService
                 $check->options()->sync(array_values(array_unique(array_map('intval', [
                     ...($isRepair ? [] : ($c['packing_type_ids'] ?? [])),
                     ...($isRepair ? ($c['department_ids'] ?? []) : []),
+                    ...($isRepair ? ($c['tool_ids'] ?? []) : []),
                     ...($c['compliance_option_ids'] ?? []),
                 ]))));
-                foreach ($optionPhotos($c) as $optionId => $ids) {
-                    $this->attach($ids, 'packing_check', $check->id, PackingCheck::optionPhotoPurpose((int) $optionId));
-                }
                 $this->attach($c['attachments'] ?? [], 'packing_check', $check->id);
                 if ($pipeOn($c)) {
                     $this->attach($c['pipe_attachments'] ?? [], 'packing_check', $check->id, Attachment::VISUAL_PIPE);
@@ -707,7 +707,7 @@ class KaruFormService
     /** Foto harus milik pengguna ini (baru diunggah) atau sudah menempel di form yang sama. */
     private function ensureAttachments(Request $request, array $rows, ?Model $form, array &$errors, string $key = 'items', ?string $type = null): void
     {
-        $ids = collect($rows)->flatMap(fn ($r) => [...($r['attachments'] ?? []), ...($r['pipe_attachments'] ?? []), ...collect($r['option_photos'] ?? [])->flatten()->all()])->filter()->unique();
+        $ids = collect($rows)->flatMap(fn ($r) => [...($r['attachments'] ?? []), ...($r['pipe_attachments'] ?? [])])->filter()->unique();
         if ($ids->isEmpty()) {
             return;
         }
@@ -803,7 +803,7 @@ class KaruFormService
             'items.*.second_grade_qty' => 'Reject', 'items.*.reject_reason' => 'Alasan reject', 'items.*.nc_qty' => 'Hasil NC', 'items.*.problems.*.minutes' => 'Menit',
             'items.*.problems.*.kind' => 'Jenis problem', 'items.*.dimension' => 'Dimensi',
             'items.*.planned_start' => 'Start jam planning', 'items.*.planned_qty' => 'Qty planning',
-            'checks.*.check_time' => 'Jam cek', 'checks.*.ncr_no' => 'No. NCR', 'checks.*.defect' => 'Jenis problem / defect', 'checks.*.tool' => 'Alat bantu / bahan repair', 'checks.*.customer' => 'Customer', 'checks.*.dimension' => 'Size / dimensi',
+            'checks.*.check_time' => 'Jam cek', 'checks.*.ncr_no' => 'No. NCR', 'checks.*.defect' => 'Jenis problem / defect', 'checks.*.defect_other' => 'Jenis problem lain-lain', 'checks.*.tool_ids' => 'Alat bantu / bahan repair', 'checks.*.tool_other' => 'Alat bantu lain-lain', 'checks.*.customer' => 'Customer', 'checks.*.dimension' => 'Size / dimensi',
             'checks.*.planned_start' => 'Start jam planning', 'checks.*.planned_qty' => 'Qty planning',
             'checks.*.d1' => 'D1', 'checks.*.d2' => 'D2', 'checks.*.d3' => 'D3', 'checks.*.d4' => 'D4',
             'checks.*.thickness_mm' => 'Tebal', 'checks.*.ib_height_mm' => 'Tinggi IB', 'checks.*.length_mm' => 'Panjang',

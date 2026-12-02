@@ -35,7 +35,7 @@ class PackingSheetExport
 
     public function build(PackingForm $form): Spreadsheet
     {
-        $form->loadMissing(['user.employee', 'checks.customer', 'checks.packaging', 'checks.repairType', 'checks.repairTool', 'checks.options', 'checks.attachments', 'checks.pipePhotos', 'checks.optionPhotos']);
+        $form->loadMissing(['user.employee', 'checks.customer', 'checks.packaging', 'checks.repairType', 'checks.options', 'checks.attachments', 'checks.pipePhotos']);
         $karu = $form->user?->name;
         if ($code = $form->user?->employee?->code) {
             $karu .= ' ('.$code.')';
@@ -201,7 +201,11 @@ class PackingSheetExport
             $ws->setCellValue("K{$r}", $rich);
         }
 
-        // Kesesuaian proses terhadap IK / PS: Sesuai = hijau, TDK Sesuai = merah
+        // Kesesuaian proses terhadap IK / PS (hanya packing): Sesuai = hijau, TDK Sesuai = merah; repair tidak mengisi → "-"
+        if ($repair) {
+            $ws->setCellValue("L{$r}", '-');
+            $ws->setCellValue("L{$r2}", null);
+        }
         foreach (["L{$r}" => ['IK', $c->ik_ok], "L{$r2}" => ['PS', $c->ps_ok]] as $cell => [$label, $ok]) {
             if ($ok === null) {
                 continue;
@@ -232,11 +236,6 @@ class PackingSheetExport
         }
         foreach ($c->pipePhotoLinks() as $url) {
             $notes[] = 'Foto visual pipa: '.$url;
-        }
-        foreach ($c->optionPhotoGroups() as $label => $photos) {
-            foreach ($photos as $photo) {
-                $notes[] = 'Foto '.$label.': '.$photo->url();
-            }
         }
         $this->text($ws, "O{$r}", implode("\n", $notes));
 

@@ -30,10 +30,9 @@
             Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12).
             @if ($isRepair)
                 Nama MP boleh lebih dari satu (maks. 6 orang). No. NCR opsional.
-                Jenis problem / defect &amp; alat bantu bisa dicari atau diketik sendiri bila tidak ada di daftar.
+                Jenis problem / defect bisa dicari; bila tidak ada di daftar pilih <b>Lain-lain</b> lalu tulis. Alat bantu boleh dicentang lebih dari satu.
             @else
                 Tinggi IB boleh dikosongkan (tercetak "-"). Kondisi packaging NG ditandai merah.
-                Foto <b>Validasi awal ST</b> / <b>Periodikal cek</b> opsional.
             @endif
             Foto opsional, kecuali <b>Pengecekan visual pipa</b> dicentang (wajib foto atau link gambar).
         </span>
@@ -55,8 +54,8 @@
                 {{-- identitas pengecekan --}}
                 <div class="grid grid-cols-2 {{ $isRepair ? 'lg:grid-cols-5' : 'lg:grid-cols-4' }} gap-3">
                     <label class="block min-w-0">
-                        <span class="label">Jam cek *</span>
-                        <input type="time" class="input" x-model="c.check_time" :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null">
+                        <span class="label">Jam cek (WIB) *</span>
+                        <input type="time" class="input" x-model="c.check_time" @input="c.auto_time = false" :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null">
                         <span class="field-err" x-text="err(`checks.${i}.check_time`)"></span>
                     </label>
                     <label class="block min-w-0">
@@ -125,16 +124,32 @@
                         <span class="field-err" x-text="err(`checks.${i}.output_qty`)"></span>
                     </label>
                     @if ($isRepair)
-                        {{-- jenis defect & alat bantu: pilih dari daftar (bisa dicari) atau ketik sendiri (DLL) --}}
+                        {{-- jenis defect: pilih dari daftar (bisa dicari); "Lain-lain" → tulis sendiri --}}
                         <div class="min-w-0">
                             <span class="label">Jenis problem / defect *</span>
-                            @include('forms._text_search', ['model' => 'c.defect', 'list' => "optLabels('repair_type')", 'error' => '`checks.${i}.defect`', 'what' => 'jenis defect'])
+                            @include('forms._text_search', ['model' => 'c.defect', 'list' => 'defectLabels()', 'error' => '`checks.${i}.defect`', 'what' => 'jenis problem', 'allowNew' => false])
+                            <input class="input mt-1.5" x-show="isOtherDefect(c)" x-model="c.defect_other" maxlength="150" placeholder="Tulis jenis problem…" aria-label="Jenis problem lain-lain"
+                                   :class="err(`checks.${i}.defect`) && 'is-invalid'">
                             <span class="field-err" x-text="err(`checks.${i}.defect`)"></span>
                         </div>
+                        {{-- alat bantu: boleh centang lebih dari satu + Lain-lain --}}
                         <div class="min-w-0">
-                            <span class="label">Alat bantu / bahan repair *</span>
-                            @include('forms._text_search', ['model' => 'c.tool', 'list' => "optLabels('repair_tool')", 'error' => '`checks.${i}.tool`', 'what' => 'alat bantu'])
-                            <span class="field-err" x-text="err(`checks.${i}.tool`)"></span>
+                            <span class="label">Alat bantu / bahan repair * <span class="font-normal" style="color:var(--muted)">(boleh lebih dari 1)</span></span>
+                            <div class="grid grid-cols-2 gap-x-3 gap-y-1">
+                                <template x-for="o in opts('repair_tool')" :key="o.id">
+                                    <label class="tick">
+                                        <input type="checkbox" :checked="c.tool_ids.map(String).includes(String(o.id))" @change="toggleTool(c, o.id, $event.target.checked)">
+                                        <span x-text="o.label"></span>
+                                    </label>
+                                </template>
+                                <label class="tick">
+                                    <input type="checkbox" x-model="c.tool_other_on">
+                                    <span>Lain-lain</span>
+                                </label>
+                            </div>
+                            <input class="input !h-9 !text-[14px] mt-1" x-show="c.tool_other_on" x-model="c.tool_other" maxlength="150"
+                                   placeholder="Tulis alat bantu / bahan…" aria-label="Alat bantu lain-lain">
+                            <span class="field-err" :data-error="err(`checks.${i}.tool_ids`) ? 1 : null" x-text="err(`checks.${i}.tool_ids`)"></span>
                         </div>
                     @else
                         <div>
@@ -159,7 +174,7 @@
                     @endif
                 </div>
 
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div class="grid grid-cols-1 {{ $isRepair ? 'sm:grid-cols-2' : 'sm:grid-cols-3' }} gap-4">
                     @if ($isRepair)
                         <div>
                             <span class="label">Requesting departemen / original problem * <span class="font-normal" style="color:var(--muted)">(boleh lebih dari 1)</span></span>
@@ -193,7 +208,8 @@
                             <span class="field-err" :data-error="err(`checks.${i}.packing_type_ids`) ? 1 : null" x-text="err(`checks.${i}.packing_type_ids`)"></span>
                         </div>
                     @endif
-                    {{-- kesesuaian proses terhadap IK / PS: Tidak sesuai tampil merah --}}
+                    {{-- kesesuaian proses packing terhadap IK / PS (hanya packing): Tidak sesuai tampil merah --}}
+                    @unless ($isRepair)
                     <div>
                         <span class="label">Kesesuaian proses {{ strtolower($kindLabel) }} terhadap STD *</span>
                         <div class="space-y-2">
@@ -211,6 +227,7 @@
                             @endforeach
                         </div>
                     </div>
+                    @endunless
                     <div><span class="label">Kontrol kepatuhan * <span class="font-normal" style="color:var(--muted)">(boleh lebih dari 1)</span></span>@include('forms.evaluation._ticks_multi', ['group' => $isRepair ? 'repair_compliance' : 'packing_compliance'])</div>
                 </div>
 

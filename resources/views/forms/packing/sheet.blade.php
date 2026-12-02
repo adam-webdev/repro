@@ -42,7 +42,7 @@
             <div class="card-pad !py-3 flex flex-wrap items-center justify-between gap-2 border-b" style="border-color:var(--border)">
                 <div>
                     <div class="card-title">Detail pengecekan</div>
-                    <div class="card-sub">Gabungan semua karu, urut shift lalu jam cek. Baris merah = ada proses tidak sesuai IK / PS atau packaging NG.</div>
+                    <div class="card-sub">Gabungan semua karu, urut shift lalu jam cek. @unless ($kind === 'repair') Baris merah = ada proses tidak sesuai IK / PS atau packaging NG.@endunless</div>
                 </div>
                 <span class="chip chip-muted lg:hidden"><x-icon name="arrow-left-right" :size="13" />Geser ke samping</span>
             </div>

@@ -77,7 +77,7 @@ class PackingForm extends Model
 
     public function snapshot(): array
     {
-        $this->load(['checks.customer', 'checks.packaging', 'checks.repairType', 'checks.repairTool', 'checks.options', 'checks.attachments', 'checks.pipePhotos', 'checks.optionPhotos']);
+        $this->load(['checks.customer', 'checks.packaging', 'checks.repairType', 'checks.options', 'checks.attachments', 'checks.pipePhotos']);
         $out = [
             'Jenis' => $this->kindLabel(),
             'Tanggal' => $this->form_date->format('d/m/Y'),
@@ -114,7 +114,6 @@ class PackingForm extends Model
                 $p.'foto' => $c->attachments->count(),
                 $p.'foto visual pipa' => $c->pipePhotos->count() ?: null,
                 $p.'link visual pipa' => $c->pipe_photo_url,
-                $p.'foto kepatuhan lain' => $c->optionPhotos->count() ?: null,
             ];
         }
 

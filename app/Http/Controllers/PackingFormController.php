@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ActivityLog;
+use App\Models\FormOption;
 use App\Models\PackingCheck;
 use App\Models\PackingForm;
 use App\Services\Export\PackingSheetExport;
@@ -81,7 +82,7 @@ class PackingFormController extends Controller
     public function show(Request $request, PackingForm $form): View
     {
         $this->authorizeView($request, $form);
-        $form->load(['user.employee', 'creator', 'updater', 'checks.customer', 'checks.packaging', 'checks.repairType', 'checks.repairTool', 'checks.options', 'checks.attachments', 'checks.pipePhotos', 'checks.optionPhotos']);
+        $form->load(['user.employee', 'creator', 'updater', 'checks.customer', 'checks.packaging', 'checks.repairType', 'checks.options', 'checks.attachments', 'checks.pipePhotos']);
 
         return view('forms.packing.show', [
             'form' => $form,
@@ -102,7 +103,7 @@ class PackingFormController extends Controller
     public function edit(Request $request, PackingForm $form): View
     {
         abort_unless(KaruFormService::canEdit($request->user(), $form), 403, 'Hanya Karu pembuat form atau Admin Master yang bisa mengubah form ini.');
-        $form->load(['checks.customer', 'checks.options', 'checks.attachments', 'checks.pipePhotos', 'checks.optionPhotos', 'checks.repairType', 'checks.repairTool', 'user']);
+        $form->load(['checks.customer', 'checks.options', 'checks.attachments', 'checks.pipePhotos', 'checks.repairType', 'user']);
         $dec = fn ($v) => $v !== null ? rtrim(rtrim(number_format((float) $v, 2, ',', ''), '0'), ',') : '';
         $opt = fn ($id, $other) => $id ?? ($other ? 'other' : '');
 
@@ -127,7 +128,9 @@ class PackingFormController extends Controller
                     'packaging_option_id' => $opt($c->packaging_option_id, $c->packaging_other), 'packaging_other' => $c->packaging_other,
                     'packing_type_ids' => $c->packingTypes()->pluck('id')->values(),
                     'packaging_ok' => $c->packaging_ok,
-                    'defect' => $c->defectText() ?? '', 'tool' => $c->toolText() ?? '',
+                    'defect' => $c->repairType?->label ?? ($c->repair_other ? FormOption::OTHER : ''), 'defect_other' => $c->repair_other,
+                    'tool_ids' => $c->tools()->pluck('id')->values(),
+                    'tool_other_on' => (bool) $c->repair_tool_other, 'tool_other' => $c->repair_tool_other,
                     'department_ids' => $c->departments()->pluck('id')->values(),
                     'department_other_on' => (bool) $c->department_other, 'department_other' => $c->department_other,
                     'ik_ok' => $c->ik_ok, 'ps_ok' => $c->ps_ok,
@@ -137,8 +140,6 @@ class PackingFormController extends Controller
                     'photos' => $c->attachments->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
                     'pipe_photos' => $c->pipePhotos->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
                     'pipe_photo_url' => $c->pipe_photo_url,
-                    'option_photos' => (object) $c->optionPhotos->groupBy(fn ($a) => (int) substr($a->purpose, 4))
-                        ->map(fn ($g) => $g->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values())->all(),
                 ])->values(),
             ],
         ]);
@@ -206,7 +207,7 @@ class PackingFormController extends Controller
 
         return PackingCheck::query()
             ->whereHas('form', fn ($q) => $q->where('kind', $kind)->whereDate('form_date', $date)->when($area, fn ($q) => $q->where('packing_area', $area)))
-            ->with(['form.user.employee', 'form.substituteFor', 'customer', 'packaging', 'repairType', 'repairTool', 'options', 'attachments', 'pipePhotos', 'optionPhotos'])
+            ->with(['form.user.employee', 'form.substituteFor', 'customer', 'packaging', 'repairType', 'options', 'attachments', 'pipePhotos'])
             ->get()
             ->sortBy(function (PackingCheck $c) use ($shiftStart) {
                 $time = $c->check_time ? self::minutes($c->check_time) : 0;

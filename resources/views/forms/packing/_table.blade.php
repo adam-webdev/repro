@@ -1,6 +1,6 @@
 {{--
     Tabel baca pengecekan Packing / Repair, susunan kolom mengikuti lembar PDR/PP/14.
-    $checks  : koleksi PackingCheck (relasi customer, packaging, repairType, repairTool, options, attachments, pipePhotos, optionPhotos)
+    $checks  : koleksi PackingCheck (relasi customer, packaging, repairType, options, attachments, pipePhotos)
     $isRepair: kolom hasil repair, NCR, jenis defect, alat bantu & requesting departemen, tanpa Tinggi IB / packaging
     $sheet   : true = lembar gabungan (kolom karu & tombol aksi per pengecekan)
 --}}
@@ -20,7 +20,7 @@
                 <th colspan="{{ count($measures) }}" class="sheet-group">Pengecekan aktual dimensi (mm)</th>
                 <th rowspan="2">{{ $isRepair ? 'Hasil repair' : 'Hasil pack' }}<br><span class="font-normal">(pcs)</span></th>
                 <th rowspan="2" class="min-w-[170px]">{{ $isRepair ? 'Defect · alat bantu · req. departemen' : 'Packaging (jenis & kondisi) · jenis packing' }}</th>
-                <th rowspan="2" class="min-w-[150px]">Kesesuaian proses<br><span class="font-normal">terhadap STD</span></th>
+                @unless ($isRepair)<th rowspan="2" class="min-w-[150px]">Kesesuaian proses<br><span class="font-normal">terhadap STD</span></th>@endunless
                 <th rowspan="2" class="min-w-[200px]">Kontrol kepatuhan</th>
                 <th rowspan="2" class="min-w-[220px]">Keterangan</th>
                 <th rowspan="2" class="min-w-[130px]">Foto</th>
@@ -75,6 +75,7 @@
                             @endforeach
                         @endif
                     </td>
+                    @unless ($isRepair)
                     <td>
                         @foreach (['IK' => $c->ik_ok, 'PS' => $c->ps_ok] as $label => $ok)
                             <div class="flex items-center gap-1.5 {{ $loop->first ? '' : 'mt-1' }}">
@@ -87,6 +88,7 @@
                             </div>
                         @endforeach
                     </td>
+                    @endunless
                     <td>
                         <ul class="space-y-1">
                             @foreach ($c->compliances() as $o)
@@ -105,12 +107,6 @@
                                 @endif
                             </div>
                         @endif
-                        @foreach ($c->optionPhotoGroups() as $label => $photos)
-                            <div class="mt-2 space-y-1.5">
-                                <div class="text-[11.5px] font-semibold" style="color:var(--muted)">Foto {{ $label }}</div>
-                                @include('forms._gallery', ['photos' => $photos])
-                            </div>
-                        @endforeach
                     </td>
                     <td class="whitespace-pre-line">{{ $c->problem ?: '–' }}</td>
                     <td>@include('forms._gallery', ['photos' => $c->attachments])</td>

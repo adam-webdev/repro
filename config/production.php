@@ -266,7 +266,7 @@ return [
         'packaging' => ['Steelbox', 'Kardus', 'Polybox', 'Karung', 'Hexa'], // + "Lain-lain" (isi manual)
         'packing_type' => ['Item cek 100%', 'Packing Offline', 'Packing Inline'],
         'packing_compliance' => ['Penggunaan APD', '5R Area', 'Pengecekan visual pipa', 'Validasi awal ST', 'Periodikal cek'],
-        // Repair: jenis problem / defect & alat bantu bisa dicari atau diketik sendiri (DLL)
+        // Repair: jenis problem / defect dipilih dari daftar (+ Lain-lain), alat bantu dicentang (boleh lebih dari 1, + Lain-lain)
         'repair_compliance' => ['Penggunaan APD', '5R Area', 'Instruksi kerja', 'Kedisiplinan', 'Pengecekan visual pipa'],
         'repair_type' => [
             'Karat luar', 'Karat dalam', 'Karat luar & dalam', 'Baret, scratch & dent', 'Dent smaco', 'Diameter over',

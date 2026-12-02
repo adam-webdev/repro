@@ -46,8 +46,8 @@
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div class="min-w-0">
-                            <span class="label">Jam cek *</span>
-                            <input type="time" class="input tabular-nums" x-model="c.check_time" :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null">
+                            <span class="label">Jam cek (WIB) *</span>
+                            <input type="time" class="input tabular-nums" x-model="c.check_time" @input="c.auto_time = false" :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null">
                             <span class="field-err" x-text="err(`checks.${i}.check_time`)"></span>
                         </div>
                         <div class="block min-w-0">
@@ -133,7 +133,7 @@
                             {{-- jam cek + nomor baris (kolom ini tetap terlihat saat digeser) --}}
                             <td class="sheet-sticky">
                                 <div class="text-[11px] font-semibold mb-1" style="color:var(--muted)" x-text="'#' + (i + 1)"></div>
-                                <input type="time" class="input sheet-num w-[104px] !px-1.5" x-model="c.check_time" aria-label="Jam cek"
+                                <input type="time" class="input sheet-num w-[104px] !px-1.5" x-model="c.check_time" @input="c.auto_time = false" aria-label="Jam cek"
                                        :class="err(`checks.${i}.check_time`) && 'is-invalid'" :data-error="err(`checks.${i}.check_time`) ? 1 : null" :title="err(`checks.${i}.check_time`)">
                             </td>
                             <td>

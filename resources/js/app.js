@@ -1000,12 +1000,13 @@ function karuFormBase(cfg) {
                 attachments: ['photos'], pipe_attachments: ['pipe_photos', 'pipe_photo_url'], pipe_photo_url: ['pipe_photos', 'pipe_photo_url'],
                 jig_option_ids: ['jig_ids', 'jig_other_on', 'jig_other'], packaging_option_id: ['packaging_option_id', 'packaging_other'],
                 department_ids: ['department_ids', 'department_other_on', 'department_other'], visual_option_id: ['visual_option_id', 'visual_other'],
+                defect: ['defect', 'defect_other'], tool_ids: ['tool_ids', 'tool_other_on', 'tool_other'],
             };
             const parts = path.split('.');
             const last = parts.pop();
             let node = this.f;
             for (const p of parts) node = node?.[p];
-            const keys = node && !(last in node) && alias[last] ? alias[last] : [last];
+            const keys = alias[last] || [last];
             try { return JSON.stringify(keys.map(k => node?.[k] ?? null)); } catch (e) { return ''; }
         },
         showErrors(errors, message = 'Ada isian yang perlu diperbaiki (ditandai merah).') {
@@ -1149,6 +1150,18 @@ function karuFormBase(cfg) {
             try { localStorage.setItem(this.draftKey, JSON.stringify({ at: Date.now(), f })); } catch (e) { /* penuh / diblokir */ }
         },
         clearDraft() { try { localStorage.removeItem(this.draftKey); } catch (e) { /* abaikan */ } },
+        /*
+         * Draf yang dipulihkan di halaman isi baru: jam yang belum diubah manual (auto_time) diganti jam sekarang (WIB),
+         * tanggal & area mengikuti halaman yang dibuka, dan shift disesuaikan bila jam baru di luar shift draf.
+         * Halaman ubah (ada payload) tidak disentuh.
+         */
+        refreshDraftTimes(rows, field) {
+            if (!this.draftRestored || cfg.payload) return;
+            let fresh = null;
+            rows.forEach(r => { if (r.auto_time !== false) { r[field] = fresh = wibTime(); } });
+            ['form_date', 'area_id', 'packing_area'].forEach(k => { if (cfg.defaults?.[k] && k in this.f) this.f[k] = cfg.defaults[k]; });
+            if (fresh && this.shiftTimeError(Number(this.f.shift), fresh)) this.f.shift = guessShift();
+        },
         discardDraft() {
             if (!confirm('Buang isian yang belum tersimpan dan mulai dari awal?')) return;
             this.clearDraft();
@@ -1198,15 +1211,16 @@ Alpine.data('productionForm', (cfg) => ({
             shift: p?.shift || guessShift(),
             area_id: p?.area_id || this.defaultArea(),
             substitute_for_id: p?.substitute_for_id || '',
-            items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, open: false })),
+            items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, open: false, auto_time: false })),
         });
         this.f.items = this.f.items.map(it => ({ ...this.newItem(), ...it }));
+        this.refreshDraftTimes(this.f.items, 'planned_start');
         if (!this.f.items.length) this.addItem();
         this.watchDraft();
     },
     /* Satu baris = satu PRO di satu mesin. PRO baru membawa mesin dari baris sebelumnya (ganti PRO di mesin yang sama). */
     newItem(prev = null) {
-        return { machine_type: prev?.machine_type || '', machine_id: prev?.machine_id || '', order_no: '', dimension: '', planned_start: '', planned_qty: '',
+        return { machine_type: prev?.machine_type || '', machine_id: prev?.machine_id || '', order_no: '', dimension: '', planned_start: wibTime(), auto_time: true, planned_qty: '',
             working_minutes: '', cutting_minutes: '', std_output: '', act_output: '',
             ok_qty: '', second_grade_qty: '', reject_reason: '', nc_qty: '', note: '', problems: [], photos: [], open: true };
     },
@@ -1326,15 +1340,16 @@ Alpine.data('evaluationForm', (cfg) => ({
             shift: p?.shift || guessShift(),
             area_id: p?.area_id || cfg.defaults?.area_id || this.defaultArea(),
             substitute_for_id: p?.substitute_for_id || '',
-            checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c })),
+            checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
         });
         this.f.checks = this.f.checks.map(c => this.upgradeCheck({ ...this.newCheck(), ...c }));
+        this.refreshDraftTimes(this.f.checks, 'check_time');
         if (!this.f.checks.length) this.addCheck();
         this.watchDraft();
     },
     /* Jam cek baris baru terisi jam sekarang (WIB), bisa diubah bila pengecekan dilakukan lebih awal. */
     newCheck(prev = null) {
-        return { id: null, check_time: wibTime(), machine_id: prev?.machine_id || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
+        return { id: null, check_time: wibTime(), auto_time: true, machine_id: prev?.machine_id || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
             od_mm: '', d1: '', d2: '', d3: '', d4: '', thickness_mm: '', ib_height_mm: '', length_mm: '', p1: '', p2: '', p3: '',
             jig_ids: [], jig_sizes: {}, jig_other_on: false, jig_other: '', visual_option_id: '', visual_other: '',
             compliance_ids: [], compliance_other_on: false, compliance_other: '',
@@ -1456,7 +1471,7 @@ Alpine.data('evaluationForm', (cfg) => ({
     },
 }));
 
-/* Jam sekarang (WIB) dalam format HH:MM, default jam cek Form Daily Supervisor & Packing / Repair */
+/* Jam sekarang (WIB) dalam format HH:MM: default jam cek Form Daily Supervisor & Packing / Repair dan start jam planning Form Rekapan */
 const wibTime = () => {
     try {
         return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
@@ -1477,29 +1492,27 @@ Alpine.data('packingForm', (cfg) => ({
             shift: p?.shift || guessShift(),
             packing_area: p?.packing_area || cfg.defaults?.packing_area || '',
             substitute_for_id: p?.substitute_for_id || '',
-            checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c })),
+            checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
         });
-        this.f.checks = this.f.checks.map(c => {
-            const base = this.newCheck();
-            return { ...base, ...c, manpower: c.manpower?.length ? c.manpower : [''], option_photos: { ...base.option_photos, ...(c.option_photos || {}) } };
-        });
+        this.f.checks = this.f.checks.map(c => ({ ...this.newCheck(), ...c, manpower: c.manpower?.length ? c.manpower : [''] }));
+        this.refreshDraftTimes(this.f.checks, 'check_time');
         if (!this.f.checks.length) this.addCheck();
         this.watchDraft();
     },
     isRepair() { return this.cfg.kind === 'repair'; },
     /* Pengecekan baru: jam = jam sekarang (WIB); MP, PRO, NCR, customer, size, packaging, defect, alat bantu & departemen ikut dari pengecekan sebelumnya. */
     newCheck(prev = null) {
-        return { id: null, check_time: wibTime(), manpower: prev?.manpower?.length ? [...prev.manpower] : [''], order_no: prev?.order_no || '',
+        return { id: null, check_time: wibTime(), auto_time: true, manpower: prev?.manpower?.length ? [...prev.manpower] : [''], order_no: prev?.order_no || '',
             ncr_no: prev?.ncr_no || '', customer: prev?.customer || '', dimension: prev?.dimension || '',
             od_mm: '', thickness_mm: '', ib_height_mm: '', l1: '', l2: '', l3: '', output_qty: '',
             packaging_option_id: prev?.packaging_option_id || '', packaging_other: prev?.packaging_other || '', packaging_ok: null,
             packing_type_ids: prev?.packing_type_ids ? [...prev.packing_type_ids] : [],
-            defect: prev?.defect || '', tool: prev?.tool || '',
+            defect: prev?.defect || '', defect_other: prev?.defect_other || '',
+            tool_ids: prev?.tool_ids ? [...prev.tool_ids] : [], tool_other_on: !!prev?.tool_other_on, tool_other: prev?.tool_other || '',
             department_ids: prev?.department_ids ? [...prev.department_ids] : [],
             department_other_on: !!prev?.department_other_on, department_other: prev?.department_other || '',
             ik_ok: null, ps_ok: null, compliance_ids: [], compliance_other_on: false, compliance_other: '',
-            problem: '', photos: [], pipe_photos: [], pipe_photo_url: '',
-            option_photos: Object.fromEntries((this.cfg.photoOptionIds || []).map(id => [id, []])) };
+            problem: '', photos: [], pipe_photos: [], pipe_photo_url: '' };
     },
     addCheck() {
         const prev = this.f.checks[this.f.checks.length - 1];
@@ -1512,6 +1525,13 @@ Alpine.data('packingForm', (cfg) => ({
         const rest = c.packing_type_ids.filter(x => String(x) !== String(id));
         c.packing_type_ids = on ? [...rest, id] : rest;
     },
+    toggleTool(c, id, on) {
+        const rest = c.tool_ids.filter(x => String(x) !== String(id));
+        c.tool_ids = on ? [...rest, id] : rest;
+    },
+    /* Pilihan jenis problem / defect: daftar + "Lain-lain" (diikuti isian teks). */
+    defectLabels() { return [...this.optLabels('repair_type'), this.cfg.otherLabel]; },
+    isOtherDefect(c) { return String(c.defect || '').trim().toLowerCase() === String(this.cfg.otherLabel).toLowerCase(); },
     toggleDepartment(c, id, on) {
         const rest = c.department_ids.filter(x => String(x) !== String(id));
         c.department_ids = on ? [...rest, id] : rest;
@@ -1546,8 +1566,11 @@ Alpine.data('packingForm', (cfg) => ({
             if (!repair) put(k('ib_height_mm'), this.decimalError(c.ib_height_mm, 'Tinggi IB', { required: false, allowMinus: true, positive: false }));
             put(k('output_qty'), blank(c.output_qty) ? `${repair ? 'Hasil repair' : 'Hasil pack'} wajib diisi.` : (/^\d+$/.test(String(c.output_qty)) ? null : 'Hasil harus angka bulat, tidak boleh negatif.'));
             if (repair) {
-                if (blank(c.defect)) put(k('defect'), 'Jenis problem / defect wajib diisi.');
-                if (blank(c.tool)) put(k('tool'), 'Alat bantu / bahan repair wajib diisi.');
+                if (blank(c.defect)) put(k('defect'), 'Pilih jenis problem / defect.');
+                else if (this.isOtherDefect(c) && blank(c.defect_other)) put(k('defect'), 'Jenis problem Lain-lain: tulis jenis problemnya.');
+                if (!c.tool_ids.length && !(c.tool_other_on && !blank(c.tool_other))) {
+                    put(k('tool_ids'), c.tool_other_on ? 'Tulis alat bantu lain-lain.' : 'Alat bantu / bahan repair wajib dicentang minimal satu (atau isi Lain-lain).');
+                }
                 if (!c.department_ids.length && !(c.department_other_on && !blank(c.department_other))) {
                     put(k('department_ids'), c.department_other_on ? 'Tulis requesting departemen lainnya.' : 'Requesting departemen wajib dicentang minimal satu (atau isi Lainnya).');
                 }
@@ -1558,7 +1581,7 @@ Alpine.data('packingForm', (cfg) => ({
                 if (c.packaging_ok !== true && c.packaging_ok !== false) put(k('packaging_ok'), 'Pilih kondisi packaging OK / NG.');
                 if (!c.packing_type_ids.length) put(k('packing_type_ids'), 'Jenis packing wajib dicentang minimal satu.');
             }
-            ['ik_ok', 'ps_ok'].forEach(key => { if (c[key] !== true && c[key] !== false) put(k(key), 'Pilih Sesuai / Tidak sesuai.'); });
+            if (!repair) ['ik_ok', 'ps_ok'].forEach(key => { if (c[key] !== true && c[key] !== false) put(k(key), 'Pilih Sesuai / Tidak sesuai.'); });
             if (!c.compliance_ids.length && !(c.compliance_other_on && !blank(c.compliance_other))) {
                 put(k('compliance_option_ids'), c.compliance_other_on ? 'Tulis kontrol kepatuhan lainnya.' : 'Kontrol kepatuhan wajib dicentang minimal satu.');
             }
@@ -1592,17 +1615,18 @@ Alpine.data('packingForm', (cfg) => ({
                 packaging_other: !repair && c.packaging_option_id === 'other' ? n((c.packaging_other || '').trim()) : null,
                 packaging_ok: repair ? null : c.packaging_ok,
                 packing_type_ids: repair ? [] : c.packing_type_ids.map(Number),
-                defect: repair ? n((c.defect || '').trim()) : null, tool: repair ? n((c.tool || '').trim()) : null,
+                defect: repair ? n((c.defect || '').trim()) : null,
+                defect_other: repair && this.isOtherDefect(c) ? n((c.defect_other || '').trim()) : null,
+                tool_ids: repair ? c.tool_ids.map(Number) : [],
+                tool_other: repair && c.tool_other_on ? n((c.tool_other || '').trim()) : null,
                 department_ids: repair ? c.department_ids.map(Number) : [],
                 department_other: repair && c.department_other_on ? n((c.department_other || '').trim()) : null,
-                ik_ok: c.ik_ok, ps_ok: c.ps_ok,
+                ik_ok: repair ? null : c.ik_ok, ps_ok: repair ? null : c.ps_ok,
                 compliance_option_ids: c.compliance_ids.map(Number), compliance_other: c.compliance_other_on ? n(c.compliance_other) : null,
                 problem: n(c.problem),
                 attachments: c.photos.filter(x => x.id).map(x => x.id),
                 pipe_attachments: this.hasPipe(c) ? c.pipe_photos.filter(x => x.id).map(x => x.id) : [],
                 pipe_photo_url: this.hasPipe(c) ? n((c.pipe_photo_url || '').trim()) : null,
-                option_photos: Object.fromEntries(c.compliance_ids.filter(id => (this.cfg.photoOptionIds || []).map(String).includes(String(id)))
-                    .map(id => [id, (c.option_photos[id] || []).filter(x => x.id).map(x => x.id)])),
             })),
         });
     },

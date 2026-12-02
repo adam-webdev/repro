@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Collection;
 
 /** Satu baris pengecekan Form Packing / Repair. */
 class PackingCheck extends Model
@@ -13,12 +12,6 @@ class PackingCheck extends Model
     protected $guarded = [];
 
     protected $casts = ['manpower' => 'array', 'ik_ok' => 'boolean', 'ps_ok' => 'boolean', 'packaging_ok' => 'boolean'];
-
-    /** attachments.purpose untuk foto kontrol kepatuhan opsional (Validasi awal ST / Periodikal cek), mis. "opt:12". */
-    public static function optionPhotoPurpose(int $optionId): string
-    {
-        return 'opt:'.$optionId;
-    }
 
     public function form()
     {
@@ -41,13 +34,7 @@ class PackingCheck extends Model
         return $this->belongsTo(FormOption::class, 'repair_option_id');
     }
 
-    /** Repair: alat bantu / bahan repair. */
-    public function repairTool()
-    {
-        return $this->belongsTo(FormOption::class, 'repair_tool_option_id');
-    }
-
-    /** Jenis packing, kontrol kepatuhan & requesting departemen yang dicentang (dibedakan lewat form_options.group). */
+    /** Jenis packing, kontrol kepatuhan, alat bantu & requesting departemen yang dicentang (dibedakan lewat form_options.group). */
     public function options()
     {
         return $this->belongsToMany(FormOption::class, 'packing_check_options', 'packing_check_id', 'form_option_id')->orderBy('sort');
@@ -63,24 +50,6 @@ class PackingCheck extends Model
     public function pipePhotos()
     {
         return $this->morphMany(Attachment::class, 'attachable')->where('purpose', Attachment::VISUAL_PIPE);
-    }
-
-    /** Foto kontrol kepatuhan opsional (Validasi awal ST / Periodikal cek), relasi `optionPhotos.purpose` = "opt:{id}". */
-    public function optionPhotos()
-    {
-        return $this->morphMany(Attachment::class, 'attachable')->where('purpose', 'like', 'opt:%');
-    }
-
-    /**
-     * Foto kontrol kepatuhan opsional, dikelompokkan per label opsi.
-     *
-     * @return Collection<string, Collection<int, Attachment>>
-     */
-    public function optionPhotoGroups()
-    {
-        $labels = $this->options->pluck('label', 'id');
-
-        return $this->optionPhotos->groupBy(fn (Attachment $a) => $labels[(int) substr($a->purpose, 4)] ?? 'Foto kepatuhan');
     }
 
     /** @return list<string> */
@@ -120,14 +89,27 @@ class PackingCheck extends Model
         return $labels->isNotEmpty() ? $labels->implode(', ') : null;
     }
 
-    public function defectText(): ?string
+    /** Repair: alat bantu / bahan repair yang dicentang. */
+    public function tools()
     {
-        return $this->repairType?->label ?? $this->repair_other;
+        return $this->options->where('group', 'repair_tool')->values();
     }
 
+    /** Jenis problem / defect, mis. "Karat luar" atau "Lain-lain: Bengkok". */
+    public function defectText(): ?string
+    {
+        return $this->repairType?->label ?? ($this->repair_other ? FormOption::OTHER.': '.$this->repair_other : null);
+    }
+
+    /** Alat bantu / bahan repair, mis. "Gerinda, Majun, Lain-lain: Amplas". */
     public function toolText(): ?string
     {
-        return $this->repairTool?->label ?? $this->repair_tool_other;
+        $labels = $this->tools()->pluck('label');
+        if ($this->repair_tool_other) {
+            $labels->push(FormOption::OTHER.': '.$this->repair_tool_other);
+        }
+
+        return $labels->isNotEmpty() ? $labels->implode(', ') : null;
     }
 
     public function packagingText(): ?string

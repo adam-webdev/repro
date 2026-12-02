@@ -43,8 +43,8 @@ class PackingRepairFormTest extends TestCase
     private function repairCheck(array $override = []): array
     {
         return $this->check($override + [
-            'packaging_option_id' => null, 'packaging_ok' => null, 'packing_type_ids' => [],
-            'ncr_no' => 'NCR-031', 'defect' => 'karat luar', 'tool' => 'Gerinda',
+            'packaging_option_id' => null, 'packaging_ok' => null, 'packing_type_ids' => [], 'ik_ok' => null, 'ps_ok' => null,
+            'ncr_no' => 'NCR-031', 'defect' => 'karat luar', 'tool_ids' => [$this->option('repair_tool', 'Gerinda')],
             'department_ids' => [$this->option('repair_department', 'Tubing')],
             'compliance_option_ids' => [$this->option('repair_compliance', 'Instruksi kerja')],
         ]);
@@ -99,18 +99,20 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame('Penggunaan APD', $check->complianceText());
         $this->assertFalse($check->packaging_ok, 'Kondisi packaging NG');
         $this->assertTrue($check->hasNonconformity());
+        $this->assertTrue($check->ik_ok);
+        $this->assertFalse($check->ps_ok);
 
         $this->actingAs($karu)->get(route('forms.evaluation.day', $date))->assertOk()
             ->assertSee(route('forms.packing.sheet', ['packing', $date]))->assertSee('1 pengecekan')->assertDontSee('Segera hadir');
         $this->actingAs($karu)->get(route('forms.evaluation.index'))->assertOk()->assertSee(route('forms.evaluation.day', $date));
         // lembar: semua area, bisa disaring per area packing
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date]))->assertOk()
-            ->assertSee('408894')->assertSee('Tidak sesuai')->assertSee('Eksisting')->assertDontSee('Export Excel');
+            ->assertSee('408894')->assertSee('Kondisi NG')->assertSee('Tidak sesuai')->assertSee('Kesesuaian proses')->assertSee('Eksisting')->assertDontSee('Export Excel');
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'eksisting']))->assertOk()->assertSee('408894');
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'ekspansi']))->assertOk()->assertDontSee('408894');
     }
 
-    public function test_repair_allows_up_to_six_manpower_without_packaging_or_ib(): void
+    public function test_repair_allows_up_to_six_manpower_without_packaging_ib_or_ik_ps(): void
     {
         $karu = $this->user('ka044');
         $seven = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
@@ -118,9 +120,10 @@ class PackingRepairFormTest extends TestCase
 
         $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$repair(['manpower' => $seven])], ['packing_area' => 'ekspansi']))
             ->assertStatus(422)->assertJsonValidationErrors('checks.0.manpower')
-            ->assertJsonMissingValidationErrors(['checks.0.packaging_option_id', 'checks.0.packaging_ok', 'checks.0.packing_type_ids']);
+            ->assertJsonMissingValidationErrors(['checks.0.packaging_option_id', 'checks.0.packaging_ok', 'checks.0.packing_type_ids', 'checks.0.ik_ok', 'checks.0.ps_ok']);
 
-        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$repair(['manpower' => array_slice($seven, 0, 6)])], ['packing_area' => 'ekspansi']))
+        // repair tidak mengisi kesesuaian proses IK / PS: nilai yang terkirim diabaikan
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$repair(['manpower' => array_slice($seven, 0, 6), 'ps_ok' => false])], ['packing_area' => 'ekspansi']))
             ->assertOk();
 
         $check = PackingCheck::sole();
@@ -128,50 +131,70 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame('A, B, C, D, E, F', $check->manpowerText());
         $this->assertNull($check->ib_height_mm, 'Tinggi IB tidak diisi pada repair');
         $this->assertNull($check->packaging_option_id);
+        $this->assertNull($check->ps_ok);
+        $this->assertFalse($check->hasNonconformity());
     }
 
-    public function test_repair_needs_defect_tool_and_department_and_keeps_typed_values(): void
+    public function test_repair_needs_defect_from_list_or_other_tools_and_department(): void
     {
         $karu = $this->user('ka044');
 
-        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['ncr_no' => null, 'defect' => null, 'tool' => ''])]))
-            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect', 'checks.0.tool'])->assertJsonMissingValidationErrors('checks.0.ncr_no');
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['ncr_no' => null, 'defect' => null])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect' => 'Pilih jenis problem / defect.'])->assertJsonMissingValidationErrors('checks.0.ncr_no');
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['tool_ids' => []])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.tool_ids' => 'Alat bantu / bahan repair wajib dicentang minimal satu (atau isi Lain-lain).']);
+        // jenis problem harus dari daftar; "Lain-lain" wajib disertai isian; alat bantu harus dari daftar alat bantu
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
+            'defect' => 'Bengkok', 'tool_ids' => [$this->option('repair_type', 'Karat luar')],
+        ])]))->assertStatus(422)->assertJsonValidationErrors([
+            'checks.0.defect' => 'Pilih jenis problem / defect dari daftar (atau Lain-lain).',
+            'checks.0.tool_ids' => 'Pilihan tidak valid.',
+        ]);
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['defect' => FormOption::OTHER, 'defect_other' => ' '])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect' => 'Jenis problem Lain-lain: tulis jenis problemnya.']);
         // requesting departemen wajib; kontrol kepatuhan repair punya daftar sendiri (pilihan packing ditolak)
         $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
             'department_ids' => [], 'compliance_option_ids' => [$this->option('packing_compliance', 'Penggunaan APD')],
         ])]))->assertStatus(422)->assertJsonValidationErrors(['checks.0.department_ids', 'checks.0.compliance_option_ids']);
 
-        // defect sesuai daftar (huruf besar/kecil bebas) disimpan sebagai pilihan; alat & departemen diketik sendiri (DLL)
+        // defect Lain-lain + isian; alat bantu lebih dari satu + Lain-lain; departemen diketik sendiri
         $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
-            'tool' => 'Amplas 400', 'department_ids' => [], 'department_other' => 'QC Incoming',
+            'defect' => 'lain-lain', 'defect_other' => 'Bengkok',
+            'tool_ids' => [$this->option('repair_tool', 'Gerinda'), $this->option('repair_tool', 'Majun')], 'tool_other' => 'Amplas 400',
+            'department_ids' => [], 'department_other' => 'QC Incoming',
             'compliance_option_ids' => [$this->option('repair_compliance', 'Penggunaan APD'), $this->option('repair_compliance', 'Instruksi kerja')],
         ])]))->assertOk();
 
         $check = PackingCheck::sole();
         $this->assertSame('NCR-031', $check->ncr_no);
-        $this->assertSame($this->option('repair_type', 'Karat luar'), $check->repair_option_id);
-        $this->assertNull($check->repair_other);
-        $this->assertNull($check->repair_tool_option_id);
-        $this->assertSame('Amplas 400', $check->toolText());
+        $this->assertNull($check->repair_option_id);
+        $this->assertSame('Lain-lain: Bengkok', $check->defectText());
+        $this->assertSame('Gerinda, Majun, Lain-lain: Amplas 400', $check->toolText());
         $this->assertSame('Lainnya: QC Incoming', $check->departmentText());
         $this->assertSame('Penggunaan APD, Instruksi kerja', $check->complianceText());
+
+        // hanya alat bantu Lain-lain juga cukup; defect dari daftar disimpan sebagai pilihan (huruf besar/kecil bebas)
+        $this->actingAs($karu)->putJson(route('forms.packing.update', $check->form), $this->payload([$this->repairCheck([
+            'id' => $check->id, 'tool_ids' => [], 'tool_other' => 'Kikir',
+        ])]))->assertOk();
+        $check->refresh()->load('options', 'repairType');
+        $this->assertSame('Karat luar', $check->defectText());
+        $this->assertNull($check->repair_other);
+        $this->assertSame('Lain-lain: Kikir', $check->toolText());
     }
 
-    public function test_packing_compliance_photos_for_st_validation_are_optional(): void
+    public function test_st_validation_and_periodic_check_are_plain_ticks_without_photo(): void
     {
         $karu = $this->user('ka044');
         $st = $this->option('packing_compliance', 'Validasi awal ST');
         $periodic = $this->option('packing_compliance', 'Periodikal cek');
-        $photo = Attachment::create(['user_id' => $karu->id, 'path' => 'st.jpg']);
 
-        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check([
-            'compliance_option_ids' => [$st, $periodic], 'option_photos' => [$st => [$photo->id]],
-        ])]))->assertOk();
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$st, $periodic]])]))
+            ->assertOk()->assertJsonMissingValidationErrors();
 
         $check = PackingCheck::sole();
-        $this->assertSame([PackingCheck::optionPhotoPurpose($st)], $check->optionPhotos->pluck('purpose')->all());
-        $this->assertSame(['Validasi awal ST'], $check->optionPhotoGroups()->keys()->all());
-        $this->assertCount(0, $check->attachments, 'foto kepatuhan tidak tercampur dengan foto umum');
+        $this->assertSame('Validasi awal ST, Periodikal cek', $check->complianceText());
+        $this->assertCount(0, Attachment::where('attachable_id', $check->id)->get());
     }
 
     public function test_visual_pipe_compliance_needs_a_photo_or_link(): void
@@ -212,8 +235,8 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame("Agus\nBudi", $ws->getCell('B11')->getValue());
         $this->assertSame('Cust : RINNAI INDONESIA', $ws->getCell('C11')->getValue());
         $this->assertSame('-', $ws->getCell('F11')->getValue());
-        $this->assertSame('PS : TDK Sesuai ✗', $ws->getCell('L12')->getValue());
-        $this->assertSame('DC2626', $ws->getStyle('L12')->getFont()->getColor()->getRGB());
+        $this->assertSame('-', $ws->getCell('L11')->getValue(), 'repair tanpa kesesuaian proses IK / PS');
+        $this->assertNull($ws->getCell('L12')->getValue());
         $this->assertStringContainsString('No. PRO: 408894 · No. NCR: NCR-031', $ws->getCell('O11')->getValue());
         $this->assertStringContainsString('Req. dept: Tubing, Subcont', $ws->getCell('O11')->getValue());
         $this->assertSame('10:00', $ws->getCell('A13')->getFormattedValue());
@@ -307,5 +330,7 @@ class PackingRepairFormTest extends TestCase
         $runs = $ws->getCell('K11')->getValue()->getRichTextElements();
         $this->assertSame('DC2626', $runs[2]->getFont()->getColor()->getRGB());
         $this->assertStringContainsString('Kondisi : OK ✓', (string) $ws->getCell('K13')->getValue());
+        $this->assertSame('PS : TDK Sesuai ✗', $ws->getCell('L12')->getValue());
+        $this->assertSame('DC2626', $ws->getStyle('L12')->getFont()->getColor()->getRGB());
     }
 }
