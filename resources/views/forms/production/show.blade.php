@@ -28,11 +28,13 @@
                         </div>
                     @endforeach
                 </div>
-                @if ($it->reject_reason)
-                    <div class="rounded-xl px-3 py-2.5 text-[13.5px]" style="background:var(--surface-2)">
-                        <span class="text-[11.5px] block" style="color:var(--muted)">Alasan reject</span>{{ $it->reject_reason }}
-                    </div>
-                @endif
+                @foreach ([['Keterangan reject', $it->reject_reason], ['Keterangan NC', $it->nc_reason]] as [$l, $v])
+                    @if ($v)
+                        <div class="rounded-xl px-3 py-2.5 text-[13.5px]" style="background:var(--surface-2)">
+                            <span class="text-[11.5px] block" style="color:var(--muted)">{{ $l }}</span>{{ $v }}
+                        </div>
+                    @endif
+                @endforeach
 
                 <div>
                     <div class="label">Problem</div>
@@ -72,6 +74,6 @@
 
     @endif
 
-    <a href="{{ route('forms.production.index') }}" class="btn"><x-icon name="arrow-left" :size="16" />Kembali</a>
+    <a href="{{ route('forms.production.area', [$form->form_date->toDateString(), $form->area_id ?? \App\Http\Controllers\ProductionFormController::NO_AREA]) }}" class="btn"><x-icon name="arrow-left" :size="16" />Kembali</a>
 </div>
 </x-layouts.app>

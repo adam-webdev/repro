@@ -30,6 +30,9 @@ class EvaluationFormController extends Controller
     /** Kunci URL untuk form yang diisi tanpa memilih area. */
     public const NO_AREA = 'tanpa-area';
 
+    /** Jam mulai hari produksi (menit): jam cek sebelum ini dianggap lewat tengah malam saat diurutkan. */
+    private const DAY_START = 7 * 60;
+
     public function __construct(private KaruFormService $service) {}
 
     /** Daftar tanggal yang punya pengecekan. */
@@ -267,21 +270,19 @@ class EvaluationFormController extends Controller
 
     /**
      * Semua pengecekan pada tanggal + area (form yang tidak dihapus), dari semua karu.
-     * Urut shift, lalu jam cek; jam lewat tengah malam pada shift malam ditaruh setelah jam sebelum tengah malam.
+     * Urut shift, lalu jam cek; jam sebelum 07:00 (lewat tengah malam) ditaruh setelah jam malam di shift yang sama.
      *
      * @return Collection<int, EvaluationCheck>
      */
     private function areaChecks(string $date, ?Area $area): Collection
     {
-        $shiftStart = collect(config('production.karu_shifts'))->map(fn ($s) => self::minutes($s['start']));
-
         return EvaluationCheck::query()
             ->whereHas('form', fn ($q) => $q->whereDate('form_date', $date)->where('area_id', $area?->id))
             ->with(['form.user.employee', 'form.substituteFor', 'machine', 'customer', 'jigs', 'visual', 'compliances', 'attachments', 'pipePhotos'])
             ->get()
-            ->sortBy(function (EvaluationCheck $c) use ($shiftStart) {
+            ->sortBy(function (EvaluationCheck $c) {
                 $time = $c->check_time ? self::minutes($c->check_time) : 0;
-                if ($time < ($shiftStart[$c->form->shift] ?? 0)) {
+                if ($time < self::DAY_START) {
                     $time += 1440;
                 }
 

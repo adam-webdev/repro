@@ -210,7 +210,7 @@ class DailySupervisorFormTest extends TestCase
 
         $this->assertCount(3, $rows, 'admin mengekspor semua form');
         $row = array_combine($rows[0], $rows[1]);
-        $this->assertSame([3, 'Penyok'], [(int) $row['Reject (pcs)'], $row['Alasan Reject']]);
+        $this->assertSame([3, 'Penyok'], [(int) $row['Reject (pcs)'], $row['Keterangan Reject']]);
         $this->assertSame('408894', (string) $row['No. PRO']);
         $this->assertSame(['07:30', 1000, 80], [$row['Start Jam Planning'], (int) $row['Qty Planning (pcs)'], (int) $row['Productivity %']]);
         $this->assertSame("Lancar\nFoto: ".route('attachments.show', $photo), $row['Keterangan']);

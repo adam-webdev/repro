@@ -40,8 +40,8 @@ class ExcelValue
         if (is_int($v) || is_float($v)) {
             return (float) $v;
         }
-        if (is_bool($v) || $v === null) {
-            return 0.0;
+        if (is_bool($v) || $v === null || is_object($v)) {
+            return 0.0; // tanggal / jam di kolom angka: ditandai lewat isInvalidNumber()
         }
         $s = trim((string) $v);
         if ($s === '' || $s === '-') {
@@ -53,6 +53,26 @@ class ExcelValue
         }
 
         return is_numeric($s) ? (float) $s : 0.0;
+    }
+
+    /** Sel kolom angka berisi teks yang bukan angka (mis. "banyak"); kosong / "-" bukan masalah. */
+    public static function isInvalidNumber(mixed $v): bool
+    {
+        if ($v === null || is_int($v) || is_float($v) || is_bool($v)) {
+            return false;
+        }
+        if (is_object($v)) {
+            return true; // mis. tanggal / jam di kolom angka
+        }
+        $s = trim((string) $v);
+        if ($s === '' || $s === '-') {
+            return false;
+        }
+        if (preg_match('/^-?[\d.]+,\d+$/', $s)) {
+            $s = str_replace(['.', ','], ['', '.'], $s);
+        }
+
+        return ! is_numeric($s);
     }
 
     public static function date(mixed $v): ?string

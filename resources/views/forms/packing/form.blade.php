@@ -5,7 +5,6 @@
         'config' => $config,
         'payload' => $payload,
         'today' => now()->toDateString(),
-        'shifts' => config('production.karu_shifts'),
         'action' => $form ? route('forms.packing.update', $form) : route('forms.packing.store', $kind),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
@@ -29,7 +28,7 @@
             <b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), bisa diubah.
             Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12).
             @if ($isRepair)
-                Nama MP boleh lebih dari satu (maks. 6 orang). No. NCR opsional.
+                Nama MP boleh lebih dari satu (maks. 6 orang). No. NCR wajib, No. PRO opsional.
                 Jenis problem / defect bisa dicari; bila tidak ada di daftar pilih <b>Lain-lain</b> lalu tulis. Alat bantu boleh dicentang lebih dari satu.
             @else
                 Tinggi IB boleh dikosongkan (tercetak "-"). Kondisi packaging NG ditandai merah.
@@ -59,13 +58,13 @@
                         <span class="field-err" x-text="err(`checks.${i}.check_time`)"></span>
                     </label>
                     <label class="block min-w-0">
-                        <span class="label">No. PRO *</span>
+                        <span class="label">No. PRO @if ($isRepair)<span class="font-normal" style="color:var(--muted)">(opsional)</span>@else*@endif</span>
                         <input class="input" x-model="c.order_no" inputmode="numeric" maxlength="20" placeholder="mis. 408894" @input="c.order_no = $event.target.value.replace(/\D+/g, ''); $event.target.value = c.order_no" :class="err(`checks.${i}.order_no`) && 'is-invalid'" :data-error="err(`checks.${i}.order_no`) ? 1 : null">
                         <span class="field-err" x-text="err(`checks.${i}.order_no`)"></span>
                     </label>
                     @if ($isRepair)
                         <label class="block min-w-0">
-                            <span class="label">No. NCR <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
+                            <span class="label">No. NCR *</span>
                             <input class="input" x-model="c.ncr_no" maxlength="30" placeholder="No. NCR" :class="err(`checks.${i}.ncr_no`) && 'is-invalid'" :data-error="err(`checks.${i}.ncr_no`) ? 1 : null">
                             <span class="field-err" x-text="err(`checks.${i}.ncr_no`)"></span>
                         </label>

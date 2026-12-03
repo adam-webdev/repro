@@ -176,7 +176,7 @@
                     <td class="num">{{ number_format($b->status === 'done' ? $b->rows_imported : $b->rows_valid, 0, ',', '.') }}</td>
                     <td class="num">{{ $b->rows_replaced ? number_format($b->rows_replaced, 0, ',', '.') : '–' }}</td>
                     <td>
-                        @php $chip = ['done' => ['chip-ok', 'Tersimpan'], 'preview' => ['chip-warn', 'Menunggu simpan'], 'cancelled' => ['chip-muted', 'Dibatalkan'], 'failed' => ['chip-crit', 'Gagal']][$b->status] ?? ['chip-muted', $b->status]; @endphp
+                        @php $chip = ['done' => ['chip-ok', 'Tersimpan'], 'preview' => ['chip-warn', 'Menunggu simpan'], 'cancelled' => ['chip-muted', 'Dibatalkan'], 'failed' => ['chip-crit', 'Gagal'], 'rolled_back' => ['chip-muted', 'Import dibatalkan']][$b->status] ?? ['chip-muted', $b->status]; @endphp
                         <span class="chip {{ $chip[0] }}">{{ $chip[1] }}</span>
                     </td>
                     <td class="num"><a href="{{ route('imports.show', $b) }}" class="underline underline-offset-2 text-[12.5px]">Detail</a></td>

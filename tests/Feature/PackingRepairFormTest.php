@@ -135,12 +135,17 @@ class PackingRepairFormTest extends TestCase
         $this->assertFalse($check->hasNonconformity());
     }
 
-    public function test_repair_needs_defect_from_list_or_other_tools_and_department(): void
+    public function test_repair_needs_ncr_defect_from_list_or_other_tools_and_department_but_not_pro(): void
     {
         $karu = $this->user('ka044');
 
-        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['ncr_no' => null, 'defect' => null])]))
-            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect' => 'Pilih jenis problem / defect.'])->assertJsonMissingValidationErrors('checks.0.ncr_no');
+        // repair: No. NCR wajib, No. PRO boleh kosong
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['ncr_no' => null, 'order_no' => null, 'defect' => null])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.defect' => 'Pilih jenis problem / defect.', 'checks.0.ncr_no' => 'No. NCR wajib diisi.'])
+            ->assertJsonMissingValidationErrors('checks.0.order_no');
+        // packing: No. PRO tetap wajib
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['order_no' => null])]))
+            ->assertStatus(422)->assertJsonValidationErrors('checks.0.order_no');
         $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['tool_ids' => []])]))
             ->assertStatus(422)->assertJsonValidationErrors(['checks.0.tool_ids' => 'Alat bantu / bahan repair wajib dicentang minimal satu (atau isi Lain-lain).']);
         // jenis problem harus dari daftar; "Lain-lain" wajib disertai isian; alat bantu harus dari daftar alat bantu
@@ -157,16 +162,16 @@ class PackingRepairFormTest extends TestCase
             'department_ids' => [], 'compliance_option_ids' => [$this->option('packing_compliance', 'Penggunaan APD')],
         ])]))->assertStatus(422)->assertJsonValidationErrors(['checks.0.department_ids', 'checks.0.compliance_option_ids']);
 
-        // defect Lain-lain + isian; alat bantu lebih dari satu + Lain-lain; departemen diketik sendiri
+        // defect Lain-lain + isian; alat bantu lebih dari satu + Lain-lain; departemen diketik sendiri; tanpa No. PRO
         $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck([
-            'defect' => 'lain-lain', 'defect_other' => 'Bengkok',
+            'order_no' => null, 'defect' => 'lain-lain', 'defect_other' => 'Bengkok',
             'tool_ids' => [$this->option('repair_tool', 'Gerinda'), $this->option('repair_tool', 'Majun')], 'tool_other' => 'Amplas 400',
             'department_ids' => [], 'department_other' => 'QC Incoming',
             'compliance_option_ids' => [$this->option('repair_compliance', 'Penggunaan APD'), $this->option('repair_compliance', 'Instruksi kerja')],
         ])]))->assertOk();
 
         $check = PackingCheck::sole();
-        $this->assertSame('NCR-031', $check->ncr_no);
+        $this->assertSame(['NCR-031', null], [$check->ncr_no, $check->order_no]);
         $this->assertNull($check->repair_option_id);
         $this->assertSame('Lain-lain: Bengkok', $check->defectText());
         $this->assertSame('Gerinda, Majun, Lain-lain: Amplas 400', $check->toolText());
@@ -237,6 +242,7 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame('-', $ws->getCell('F11')->getValue());
         $this->assertSame('-', $ws->getCell('L11')->getValue(), 'repair tanpa kesesuaian proses IK / PS');
         $this->assertNull($ws->getCell('L12')->getValue());
+        $this->assertNull($ws->getCell('L51')->getValue(), 'baris kosong repair tanpa teks IK / PS bawaan');
         $this->assertStringContainsString('No. PRO: 408894 · No. NCR: NCR-031', $ws->getCell('O11')->getValue());
         $this->assertStringContainsString('Req. dept: Tubing, Subcont', $ws->getCell('O11')->getValue());
         $this->assertSame('10:00', $ws->getCell('A13')->getFormattedValue());
@@ -257,7 +263,7 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame(1, $form->checks()->count());
     }
 
-    public function test_rejects_non_numeric_pro_time_outside_shift_and_zero_length_in_indonesian(): void
+    public function test_rejects_non_numeric_pro_and_zero_length_in_indonesian_and_accepts_any_time_in_shift_three(): void
     {
         $karu = $this->user('ka044');
 
@@ -271,10 +277,11 @@ class PackingRepairFormTest extends TestCase
                 'checks.0.l2' => ['Ln2 maksimal 100000.'],
             ]);
 
-        // shift 2 = 18:00–07:00: jam 10:18 ditolak, 06:30 (lewat tengah malam) diterima
-        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '10:18'])], ['shift' => 2]))
-            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.check_time' => 'Jam cek 10:18 di luar jam Shift 2 (18:00–07:00). Periksa jam atau shift.']);
-        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '06:30'])], ['shift' => 2]))->assertOk();
+        // shift tanpa jam: Shift 3 ada, jam cek apa pun diterima; shift di luar 1–3 ditolak
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '10:18'])], ['shift' => 4]))
+            ->assertStatus(422)->assertJsonValidationErrors('shift');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['check_time' => '10:18'])], ['shift' => 3]))->assertOk();
+        $this->assertSame(3, PackingForm::sole()->shift);
     }
 
     public function test_editing_keeps_check_ids_and_removes_only_dropped_checks(): void

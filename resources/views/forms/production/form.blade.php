@@ -9,6 +9,8 @@
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
+        'defaults' => $defaults ?? null,
+        'maxResultPercent' => (int) config('production.max_result_vs_plan_percent'),
     ];
 @endphp
 <div class="karu max-w-3xl mx-auto space-y-4" x-data="productionForm(@js($cfg))">
@@ -17,7 +19,8 @@
 
     <div class="alert alert-info text-[13px]">
         <x-icon name="info" :size="16" />
-        <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b>, <b>Keterangan</b> dan foto (opsional); bila Reject diisi, <b>alasan reject</b> wajib.
+        <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b> dan foto (opsional); bila Reject diisi, <b>keterangan reject</b> wajib, bila Hasil NC diisi, <b>keterangan NC</b> wajib. <b>Keterangan</b> selalu wajib.
+            Total hasil (OK + Reject + NC) maksimal <b>{{ config('production.max_result_vs_plan_percent') }}% qty planning</b>; tanggal paling lama <b>{{ config('production.karu_backdate_days') }} hari ke belakang</b>.
             <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
     </div>
 
@@ -69,7 +72,7 @@
                             </label>
                             <label class="block min-w-0">
                                 <span class="label">Qty planning (pcs) *</span>
-                                <input type="number" inputmode="numeric" min="0" class="input" x-model="it.planned_qty" :class="err(`items.${i}.planned_qty`) && 'is-invalid'" :data-error="err(`items.${i}.planned_qty`) ? 1 : null">
+                                <input type="number" inputmode="numeric" min="1" class="input" x-model="it.planned_qty" :class="err(`items.${i}.planned_qty`) && 'is-invalid'" :data-error="err(`items.${i}.planned_qty`) ? 1 : null">
                                 <span class="field-err" x-text="err(`items.${i}.planned_qty`)"></span>
                             </label>
                         </div>
@@ -137,14 +140,22 @@
                             </label>
                         @endforeach
                         <label class="block" x-show="hasReject(it)" x-cloak>
-                            <span class="label">Alasan reject *</span>
+                            <span class="label">Keterangan reject *</span>
                             <input class="input" x-model="it.reject_reason" maxlength="255" placeholder="mis. Burry, panjang kurang"
                                    :class="err(`items.${i}.reject_reason`) && 'is-invalid'" :data-error="err(`items.${i}.reject_reason`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.reject_reason`)"></span>
                         </label>
-                        <label class="block">
-                            <span class="label">Keterangan</span>
-                            <input class="input" x-model="it.note" maxlength="255" placeholder="Opsional">
+                        <label class="block" x-show="hasNc(it)" x-cloak>
+                            <span class="label">Keterangan NC *</span>
+                            <input class="input" x-model="it.nc_reason" maxlength="255" placeholder="mis. Diameter tidak sesuai"
+                                   :class="err(`items.${i}.nc_reason`) && 'is-invalid'" :data-error="err(`items.${i}.nc_reason`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.nc_reason`)"></span>
+                        </label>
+                        <label class="block col-span-2">
+                            <span class="label">Keterangan *</span>
+                            <input class="input" x-model="it.note" maxlength="255" placeholder="mis. Produksi lancar"
+                                   :class="err(`items.${i}.note`) && 'is-invalid'" :data-error="err(`items.${i}.note`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.note`)"></span>
                         </label>
                     </div>
                 </div>

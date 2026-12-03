@@ -15,6 +15,7 @@ use App\Models\ProductionForm;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -71,7 +72,7 @@ class KaruFormService
             'items.*.order_no' => ['required', 'string', 'max:20', 'regex:/^\d+$/'],
             'items.*.dimension' => 'required|string|max:60',
             'items.*.planned_start' => 'required|date_format:H:i',
-            'items.*.planned_qty' => 'required|integer|min:0|max:10000000',
+            'items.*.planned_qty' => 'required|integer|min:1|max:10000000',
             'items.*.working_minutes' => 'required|integer|min:0|max:1440',
             'items.*.cutting_minutes' => 'required|integer|min:0|max:1440',
             'items.*.std_output' => 'required|numeric|gt:0|max:100000',
@@ -80,7 +81,8 @@ class KaruFormService
             'items.*.second_grade_qty' => 'nullable|integer|min:0|max:10000000',
             'items.*.reject_reason' => 'nullable|string|max:255',
             'items.*.nc_qty' => 'nullable|integer|min:0|max:10000000',
-            'items.*.note' => 'nullable|string|max:255',
+            'items.*.nc_reason' => 'nullable|string|max:255',
+            'items.*.note' => 'required|string|max:255',
             'items.*.problems' => 'nullable|array|max:30',
             'items.*.problems.*.kind' => ['required', Rule::in(['setup', 'bongkar', 'dt'])],
             'items.*.problems.*.option_id' => 'nullable|integer|exists:form_options,id',
@@ -106,8 +108,18 @@ class KaruFormService
                 $errors["items.$i.problem_minutes"] = "Total menit Set Up + Bongkar + Downtime ({$used} mnt) melebihi sisa waktu kerja − cutting time ({$spare} mnt). "
                     .'Kurangi menit salah satunya.';
             }
+            // total hasil (OK + Reject + NC) tidak boleh jauh melebihi qty planning (salah ketik, mis. planning 10 hasil 5.000)
+            $result = (int) $it['ok_qty'] + (int) ($it['second_grade_qty'] ?? 0) + (int) ($it['nc_qty'] ?? 0);
+            $maxResult = (int) floor((int) $it['planned_qty'] * config('production.max_result_vs_plan_percent') / 100);
+            if ($result > $maxResult) {
+                $errors["items.$i.ok_qty"] = 'Total hasil (OK + Reject + NC) '.number_format($result, 0, ',', '.').' pcs melebihi '
+                    .config('production.max_result_vs_plan_percent').'% qty planning (maks. '.number_format($maxResult, 0, ',', '.').' pcs). Periksa hasil atau qty planning.';
+            }
             if (($it['second_grade_qty'] ?? 0) > 0 && blank($it['reject_reason'] ?? null)) {
-                $errors["items.$i.reject_reason"] = 'Alasan reject wajib diisi.';
+                $errors["items.$i.reject_reason"] = 'Keterangan reject wajib diisi karena ada reject.';
+            }
+            if (($it['nc_qty'] ?? 0) > 0 && blank($it['nc_reason'] ?? null)) {
+                $errors["items.$i.nc_reason"] = 'Keterangan NC wajib diisi karena ada hasil NC.';
             }
             foreach ($it['problems'] ?? [] as $j => $p) {
                 $opt = isset($p['option_id']) ? $valid[$p['option_id']] ?? null : null;
@@ -147,7 +159,8 @@ class KaruFormService
                     'std_output' => $it['std_output'] ?? null, 'act_output' => $it['act_output'] ?? null,
                     'ok_qty' => $it['ok_qty'] ?? null, 'second_grade_qty' => $it['second_grade_qty'] ?? null, 'nc_qty' => $it['nc_qty'] ?? null,
                     'reject_reason' => ($it['second_grade_qty'] ?? 0) > 0 ? ($it['reject_reason'] ?? null) : null,
-                    'note' => $it['note'] ?? null, 'sort' => $i,
+                    'nc_reason' => ($it['nc_qty'] ?? 0) > 0 ? ($it['nc_reason'] ?? null) : null,
+                    'note' => $it['note'], 'sort' => $i,
                 ]);
                 foreach ($it['problems'] ?? [] as $p) {
                     $item->problems()->create([
@@ -253,9 +266,6 @@ class KaruFormService
         $jigSizeIds = FormOption::jigSizeIds();
         $errors = [];
         foreach ($d['checks'] as $i => $c) {
-            if ($msg = self::shiftTimeError((int) $d['shift'], $c['check_time'])) {
-                $errors["checks.$i.check_time"] = $msg;
-            }
             $visualId = $c['visual_option_id'] ?? null;
             if ($visualId && ($groups[$visualId] ?? null) !== 'visual') {
                 $errors["checks.$i.visual_option_id"] = 'Pilihan tidak valid.';
@@ -371,23 +381,6 @@ class KaruFormService
         ];
     }
 
-    /**
-     * Jam cek harus berada di dalam jam shift (config production.karu_shifts), batas awal & akhir ikut dihitung.
-     * Shift malam melewati tengah malam (18:00–07:00). Null = sesuai.
-     */
-    public static function shiftTimeError(int $shift, string $time): ?string
-    {
-        $range = config('production.karu_shifts')[$shift] ?? null;
-        if (! $range) {
-            return null;
-        }
-        $toMinutes = fn (string $t) => (int) substr($t, 0, 2) * 60 + (int) substr($t, 3, 2);
-        [$t, $start, $end] = [$toMinutes($time), $toMinutes($range['start']), $toMinutes($range['end'])];
-        $inside = $start <= $end ? ($t >= $start && $t <= $end) : ($t >= $start || $t <= $end);
-
-        return $inside ? null : sprintf('Jam cek %s di luar jam Shift %d (%s–%s). Periksa jam atau shift.', substr($time, 0, 5), $shift, $range['start'], $range['end']);
-    }
-
     /** Kontrol kepatuhan packing & repair punya daftar sendiri. */
     public static function packingComplianceGroup(string $kind): string
     {
@@ -397,7 +390,7 @@ class KaruFormService
     /**
      * Simpan Form Packing / Repair. Jam cek diisi karu (otomatis terisi jam sekarang, bisa diubah).
      * Packing: 1 MP, jenis & kondisi packaging (OK / NG), jenis packing dan kesesuaian proses IK / PS wajib, Tinggi IB boleh kosong ("-").
-     * Repair: 1–6 MP, tanpa jenis packaging / jenis packing / Tinggi IB / kesesuaian proses IK / PS; No. NCR opsional; jenis problem / defect
+     * Repair: 1–6 MP, tanpa jenis packaging / jenis packing / Tinggi IB / kesesuaian proses IK / PS; No. PRO opsional, No. NCR wajib; jenis problem / defect
      *         (pilih dari daftar, atau "Lain-lain" + isian), alat bantu (centang, boleh lebih dari 1, + Lain-lain)
      *         dan requesting departemen wajib.
      */
@@ -414,8 +407,8 @@ class KaruFormService
             'checks.*.check_time' => 'required|date_format:H:i',
             'checks.*.manpower' => ['required', 'array', 'min:1', 'max:'.PackingForm::MAX_MANPOWER[$kind]],
             'checks.*.manpower.*' => 'required|string|max:80',
-            'checks.*.order_no' => ['required', 'string', 'max:20', 'regex:/^\d+$/'],
-            'checks.*.ncr_no' => ['nullable', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/.\-]+$/'],
+            'checks.*.order_no' => [$isRepair ? 'nullable' : 'required', 'string', 'max:20', 'regex:/^\d+$/'],
+            'checks.*.ncr_no' => [Rule::requiredIf($isRepair), 'nullable', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/.\-]+$/'],
             'checks.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
             'checks.*.dimension' => 'required|string|max:60',
             'checks.*.od_mm' => $dec, 'checks.*.thickness_mm' => $dec,
@@ -452,6 +445,7 @@ class KaruFormService
             'checks.*.defect.required' => 'Pilih jenis problem / defect.',
             'checks.*.manpower.required' => 'Nama MP wajib diisi.',
             'checks.*.manpower.max' => 'Nama MP maksimal :max orang.',
+            'checks.*.ncr_no.required' => 'No. NCR wajib diisi.',
             'checks.*.ik_ok.required' => 'Pilih Sesuai / Tidak sesuai.',
             'checks.*.ps_ok.required' => 'Pilih Sesuai / Tidak sesuai.',
         ], $this->attributes());
@@ -466,9 +460,6 @@ class KaruFormService
         $isOtherDefect = fn (array $c) => mb_strtolower(trim((string) ($c['defect'] ?? ''))) === mb_strtolower(FormOption::OTHER);
         $errors = [];
         foreach ($d['checks'] as $i => $c) {
-            if ($msg = self::shiftTimeError((int) $d['shift'], $c['check_time'])) {
-                $errors["checks.$i.check_time"] = $msg;
-            }
             if ($isRepair) {
                 if ($isOtherDefect($c)) {
                     if (blank($c['defect_other'] ?? null)) {
@@ -551,7 +542,7 @@ class KaruFormService
                     'seq' => $i + 1,
                     'check_time' => $c['check_time'],
                     'manpower' => array_values(array_filter(array_map('trim', $c['manpower']))),
-                    'order_no' => trim($c['order_no']),
+                    'order_no' => filled($c['order_no'] ?? null) ? trim($c['order_no']) : null,
                     'ncr_no' => $isRepair && filled($c['ncr_no'] ?? null) ? trim($c['ncr_no']) : null,
                     'customer_id' => $customerName ? Customer::firstOrCreate(['name' => $customerName])->id : null,
                     'dimension' => $c['dimension'],
@@ -663,13 +654,19 @@ class KaruFormService
         $owner = $form?->user ?? $request->user();
         $substituteAccount = $owner->isSubstitute();
 
+        // batas bawah tanggal: N hari ke belakang; form lama yang diedit boleh tetap memakai tanggal aslinya
+        $minDate = self::minFormDate();
+        $keepsOldDate = $form?->exists && $request->input('form_date') === $form->form_date?->toDateString();
         $d = $request->validate([
-            'form_date' => 'required|date|before_or_equal:today',
+            'form_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today', ...($keepsOldDate ? [] : ['after_or_equal:'.$minDate])],
             'shift' => ['required', 'integer', Rule::in(array_keys(config('production.karu_shifts')))],
             ...($withArea ? ['area_id' => [$substituteAccount ? 'required' : 'nullable', 'integer', 'exists:areas,id']] : []),
             'substitute_for_id' => ['nullable', 'integer', Rule::notIn([$owner->id]), Rule::exists('users', 'id')->where('role', 'karu')],
         ], [
             'form_date.before_or_equal' => 'Tanggal tidak boleh melebihi hari ini.',
+            'form_date.after_or_equal' => 'Tanggal paling lama '.config('production.karu_backdate_days').' hari ke belakang ('.Carbon::parse($minDate)->format('d/m/Y').').',
+            'form_date.date_format' => 'Format tanggal tidak valid.',
+            'shift.required' => 'Pilih shift.',
             'area_id.required' => 'Pilih area yang Anda gantikan.',
             'substitute_for_id.not_in' => 'Tidak bisa menggantikan diri sendiri.',
         ], $this->attributes());
@@ -678,6 +675,12 @@ class KaruFormService
         $d['by_substitute'] = $substituteAccount || $d['substitute_for_id'] !== null;
 
         return $d;
+    }
+
+    /** Tanggal form paling lama yang boleh diisi (Y-m-d), sesuai config production.karu_backdate_days. */
+    public static function minFormDate(): string
+    {
+        return now()->subDays((int) config('production.karu_backdate_days'))->toDateString();
     }
 
     /** Total menit Set Up + Bongkar + Downtime satu PRO. */
@@ -800,7 +803,7 @@ class KaruFormService
             'items.*.machine_id' => 'Mesin', 'items.*.order_no' => 'No. PRO', 'checks.*.machine_id' => 'Mesin', 'items.*.machine_type' => 'Jenis mesin',
             'items.*.working_minutes' => 'Waktu kerja', 'items.*.cutting_minutes' => 'Cutting time',
             'items.*.std_output' => 'Std output', 'items.*.act_output' => 'Act output', 'items.*.ok_qty' => 'Hasil OK',
-            'items.*.second_grade_qty' => 'Reject', 'items.*.reject_reason' => 'Alasan reject', 'items.*.nc_qty' => 'Hasil NC', 'items.*.problems.*.minutes' => 'Menit',
+            'items.*.second_grade_qty' => 'Reject', 'items.*.reject_reason' => 'Keterangan reject', 'items.*.nc_qty' => 'Hasil NC', 'items.*.nc_reason' => 'Keterangan NC', 'items.*.note' => 'Keterangan', 'items.*.problems.*.minutes' => 'Menit',
             'items.*.problems.*.kind' => 'Jenis problem', 'items.*.dimension' => 'Dimensi',
             'items.*.planned_start' => 'Start jam planning', 'items.*.planned_qty' => 'Qty planning',
             'checks.*.check_time' => 'Jam cek', 'checks.*.ncr_no' => 'No. NCR', 'checks.*.defect' => 'Jenis problem / defect', 'checks.*.defect_other' => 'Jenis problem lain-lain', 'checks.*.tool_ids' => 'Alat bantu / bahan repair', 'checks.*.tool_other' => 'Alat bantu lain-lain', 'checks.*.customer' => 'Customer', 'checks.*.dimension' => 'Size / dimensi',

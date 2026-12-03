@@ -43,6 +43,25 @@ class WorkbookParser
         'total_kg' => ['total cuting kg', 'total cutting kg'],
     ];
 
+    /**
+     * Kolom angka sheet hasil: label (untuk pesan) & batas atas yang masuk akal. Nilai negatif, teks, atau di atas batas = error.
+     * pcs / menit / mm / kg.
+     */
+    private const NUMBER_FIELDS = [
+        'raw_length' => ['Panjang Bahan Baku', 100000], 'raw_qty' => ['Jumlah Bahan Baku', 10000000], 'result_length' => ['Panjang Hasil', 100000],
+        'ok' => ['Baik', 10000000], 'nc' => ['NC', 10000000], 'reject' => ['Reject', 10000000], 'total' => ['Total Cutting', 10000000],
+        'working' => ['Total Jam Kerja', 1440],
+        'ok_kg' => ['Baik Kg', 10000000], 'nc_kg' => ['NC Kg', 10000000], 'reject_kg' => ['Reject Kg', 10000000], 'total_kg' => ['Total Cutting Kg', 10000000],
+    ];
+
+    /** Batas atas rincian reject (pcs) dan menit satu kolom downtime. */
+    private const MAX_DEFECT_QTY = 10000000;
+
+    private const MAX_DOWNTIME_MINUTES = 1440;
+
+    /** Jam selesai < jam mulai dianggap lewat tengah malam hanya bila durasinya wajar (maks. 16 jam). */
+    private const MAX_OVERNIGHT_MINUTES = 960;
+
     /** @var array<int, array{level:string, sheet:?string, row:?int, message:string}> */
     public array $issues = [];
 
@@ -164,10 +183,15 @@ class WorkbookParser
 
                     if ($kind === 'downtime') {
                         $dt = [];
+                        $problems = [];
                         foreach ($downtimeCols as $h => $def) {
                             $min = 0.0;
                             foreach ($byHeader[$h] ?? [] as $idx) {
-                                $min += ExcelValue::num($cells[$idx] ?? null);
+                                $raw = $cells[$idx] ?? null;
+                                if ($msg = self::numberProblem($raw, $def[1] ?? $h, self::MAX_DOWNTIME_MINUTES)) {
+                                    $problems[] = $msg;
+                                }
+                                $min += ExcelValue::num($raw);
                             }
                             if ($min > 0) {
                                 $freq = isset($def[2], $byHeader[$def[2]]) ? (int) ExcelValue::num($cells[$byHeader[$def[2]][0]] ?? null) : null;
@@ -184,15 +208,24 @@ class WorkbookParser
                             }
                         }
                         // kolom angka yang tidak dikenal -> peringatan sekali
-                        $downtimes[$key][] = ['row' => $rowNo, 'dt' => $dt, 'note' => $notes ? implode(' | ', array_unique($notes)) : null];
+                        $downtimes[$key][] = ['row' => $rowNo, 'dt' => $dt, 'note' => $notes ? implode(' | ', array_unique($notes)) : null, 'problems' => $problems];
 
                         continue;
                     }
 
                     // ---- sheet hasil ----
+                    $problems = [];
+                    foreach (self::NUMBER_FIELDS as $field => [$label, $max]) {
+                        if ($msg = self::numberProblem($get($field), $label, $max)) {
+                            $problems[] = $msg;
+                        }
+                    }
                     $defects = [];
                     foreach ($defectCols as $h => $label) {
                         if (isset($byHeader[$h])) {
+                            if ($msg = self::numberProblem($cells[$byHeader[$h][0]] ?? null, is_string($label) ? $label : $h, self::MAX_DEFECT_QTY)) {
+                                $problems[] = $msg;
+                            }
                             $q = (int) round(ExcelValue::num($cells[$byHeader[$h][0]] ?? null));
                             if ($q > 0) {
                                 $defects[$h] = $q;
@@ -218,6 +251,7 @@ class WorkbookParser
                         'reject_kg' => ExcelValue::num($get('reject_kg')),
                         'total_kg' => ExcelValue::num($get('total_kg')),
                         'defects' => $defects,
+                        'problems' => $problems,
                     ];
                 }
             }
@@ -226,7 +260,8 @@ class WorkbookParser
         }
 
         if (! $hasResultSheet) {
-            $this->issue('error', null, null, 'Sheet hasil produksi tidak ditemukan (butuh header "Kode Mesin" dan "Baik").');
+            $this->issue('error', null, null, 'Header kolom tidak ditemukan: sheet hasil produksi harus punya baris judul kolom berisi "Kode Mesin" dan "Baik" '
+                .'(maks. '.self::HEADER_SCAN_ROWS.' baris pertama). Gunakan template import.');
 
             return [];
         }
@@ -239,6 +274,8 @@ class WorkbookParser
         $valid = [];
         $dtSheetPresent = ! empty($downtimes);
         $seen = []; // isi lengkap baris => [sheet, baris]
+        $seenRun = []; // tanggal|shift|mesin|order|jam|bahan baku => [sheet, baris]
+        $today = now()->toDateString();
 
         $sheets = array_unique(array_column($results, 'sheet'));
         if (count($sheets) > 1) {
@@ -262,6 +299,14 @@ class WorkbookParser
             if (! $r['order']) {
                 $errors[] = 'No. order kosong';
             }
+            if ($r['date'] && $r['date'] > $today) {
+                $errors[] = 'Tanggal '.date('d/m/Y', strtotime($r['date'])).' di masa depan';
+            }
+            if ($r['start'] && $r['end'] && $r['end'] < $r['start'] && ExcelValue::minutesBetween($r['start'], $r['end']) > self::MAX_OVERNIGHT_MINUTES) {
+                $errors[] = 'Jam selesai '.substr($r['end'], 0, 5).' lebih awal dari jam mulai '.substr($r['start'], 0, 5)
+                    .' (shift malam lewat tengah malam boleh, maks. '.(self::MAX_OVERNIGHT_MINUTES / 60).' jam)';
+            }
+            array_push($errors, ...$r['problems']);
             if ($errors) {
                 $this->issue('error', $sheet, $r['row'], implode('; ', $errors));
 
@@ -279,6 +324,16 @@ class WorkbookParser
                 continue;
             }
             $seen[$dupKey] = [$sheet, $r['row']];
+
+            // mesin, order, jam & bahan baku sama tapi hasil beda: kemungkinan salin-tempel lalu diubah → dihitung dua kali
+            if (isset($seenRun[$r['key']])) {
+                [$s0, $r0] = $seenRun[$r['key']];
+                $this->issue('error', $sheet, $r['row'], "Baris dobel: mesin {$r['machine']}, order {$r['order']}, jam ".substr((string) $r['start'], 0, 5).'–'.substr((string) $r['end'], 0, 5)
+                    ." & bahan baku sama dengan baris {$r0}".($s0 !== $sheet ? " (sheet {$s0})" : '').'. Baris ini tidak diimport. Gabungkan hasilnya dalam satu baris, atau perbaiki jam / bahan baku.');
+
+                continue;
+            }
+            $seenRun[$r['key']] = [$sheet, $r['row']];
 
             if (preg_match('/^\d+$/', $r['order']) && strlen($r['order']) < 6) {
                 $this->issue('warning', $sheet, $r['row'], "No. order \"{$r['order']}\" mencurigakan (kurang dari 6 digit)");
@@ -301,6 +356,11 @@ class WorkbookParser
             $pair = null;
             if (! empty($downtimes[$r['key']])) {
                 $pair = array_shift($downtimes[$r['key']]);
+                if ($pair['problems']) {
+                    $this->issue('error', $sheet, $r['row'], 'Pasangan di sheet downtime (baris '.$pair['row'].') salah: '.implode('; ', $pair['problems']).'. Baris ini tidak diimport.');
+
+                    continue;
+                }
             } elseif ($dtSheetPresent) {
                 $this->issue('warning', $sheet, $r['row'], 'Tidak ada pasangan di sheet downtime, downtime dianggap 0');
             }
@@ -313,7 +373,7 @@ class WorkbookParser
                 $this->issue('warning', $sheet, $r['row'], "Total downtime {$dtTotal} menit > jam kerja {$r['working']} menit");
             }
 
-            unset($r['key']);
+            unset($r['key'], $r['problems']);
             $valid[] = $r;
         }
 
@@ -361,6 +421,25 @@ class WorkbookParser
         }
 
         return array_values($rows);
+    }
+
+    /** Pesan salah untuk sel kolom angka (teks, negatif, atau di atas batas); null bila benar / kosong. */
+    private static function numberProblem(mixed $value, string $label, float $max): ?string
+    {
+        if (ExcelValue::isInvalidNumber($value)) {
+            $shown = is_object($value) ? 'tanggal / jam' : '"'.mb_substr(trim((string) $value), 0, 30).'"';
+
+            return "{$label} berisi {$shown}, harus angka";
+        }
+        $n = ExcelValue::num($value);
+        if ($n < 0) {
+            return "{$label} tidak boleh negatif (".rtrim(rtrim(number_format($n, 2, ',', '.'), '0'), ',').')';
+        }
+        if ($n > $max) {
+            return "{$label} ".number_format($n, 0, ',', '.').' tidak masuk akal (maks. '.number_format($max, 0, ',', '.').')';
+        }
+
+        return null;
     }
 
     private function pairKey(array $b): string

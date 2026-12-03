@@ -330,6 +330,121 @@ class ImportScenarioTest extends TestCase
         $this->assertSame(0, (int) $this->active($this->d1, 1)->where('order_no', '450022')->value('downtime_minutes'));
     }
 
+    public function test_future_dates_negative_text_absurd_numbers_and_reversed_hours_are_errors(): void
+    {
+        $with = function (array $row, array $result) {
+            $row['result'] = $result + $row['result'];
+
+            return $row;
+        };
+        $future = now()->addYears(5)->toDateString();
+        $rows = [
+            $this->row($this->d1, 1, 'CUTP-501', '450040', '07:00', '08:00', 100),                                  // valid
+            $this->row($future, 1, 'CUTP-501', '450041', '07:00', '08:00', 100),                                    // masa depan
+            $with($this->row($this->d1, 1, 'CUTP-502', '450042', '07:00', '08:00', 0), ['Baik' => -100]),          // negatif
+            $with($this->row($this->d1, 1, 'CUTP-503', '450043', '07:00', '08:00', 0), ['Baik' => 'banyak']),      // teks
+            $with($this->row($this->d1, 1, 'CUTP-504', '450044', '07:00', '08:00', 0), ['Baik' => 1000000000000]), // tidak masuk akal
+            $this->row($this->d1, 1, 'CUTP-505', '450045', '12:00', '07:12', 100),                                  // jam terbalik
+            $this->row($this->d1, 1, 'CUTP-506', '450046', '07:00', '08:00', 100, ['dt' => ['Seting Awal' => 'lama']]), // DT berisi teks
+        ];
+        $batch = $this->preview($rows, $this->produksi);
+        $errors = $batch->errors()->where('level', 'error')->orderBy('row_no')->pluck('message')->all();
+
+        $this->assertSame(1, $batch->rows_valid, implode("\n", $errors));
+        $this->assertCount(6, $errors);
+        $this->assertStringContainsString('Tanggal '.now()->addYears(5)->format('d/m/Y').' di masa depan', $errors[0]);
+        $this->assertStringContainsString('Baik tidak boleh negatif', $errors[1]);
+        $this->assertStringContainsString('Baik berisi "banyak", harus angka', $errors[2]);
+        $this->assertStringContainsString('Baik 1.000.000.000.000 tidak masuk akal', $errors[3]);
+        $this->assertStringContainsString('Jam selesai 07:12 lebih awal dari jam mulai 12:00', $errors[4]);
+        $this->assertStringContainsString('Seting Awal berisi "lama", harus angka', $errors[5]);
+    }
+
+    public function test_same_machine_order_hours_and_raw_twice_with_different_result_is_rejected(): void
+    {
+        $batch = $this->preview([
+            $this->row($this->d1, 1, 'CUTP-501', '450050', '07:00', '10:00', 1000),
+            $this->row($this->d1, 1, 'CUTP-501', '450050', '07:00', '10:00', 1200), // salin-tempel, hasil diubah
+        ], $this->produksi);
+
+        $this->assertSame(1, $batch->rows_valid);
+        $this->assertStringStartsWith('Baris dobel: mesin CUTP-501, order 450050, jam 07:00–10:00 & bahan baku sama',
+            $batch->errors()->where('level', 'error')->value('message'));
+    }
+
+    public function test_file_without_header_fails_with_clear_message(): void
+    {
+        $rel = 'imports/noheader_'.uniqid().'.xlsx';
+        @mkdir(storage_path('app/private/imports'), 0775, true);
+        $w = new Writer;
+        $w->openToFile(storage_path('app/private/'.$rel));
+        $w->getCurrentSheet()->setName('Hasil Produksi');
+        $w->addRow(Row::fromValues(['PT. RINNAI INDONESIA', 'X1B13', '01/12/2026', '450060', 'CUTP-501', 1, '07:00', '08:00', 5000, 30, 86.2, 100]));
+        $w->addNewSheetAndMakeItCurrent()->setName('DT');
+        $w->addRow(Row::fromValues(['Kode Mesin', 'Seting Awal', 'Ganti Panjang', 'Ganti Tebal']));
+        $w->close();
+        $batch = ImportBatch::create(['type' => 'daily', 'user_id' => $this->produksi->id, 'file_name' => 'tanpa-header.xlsx', 'file_path' => $rel, 'status' => 'preview']);
+        $batch = app(ImportService::class)->preview($batch)->fresh();
+
+        $this->assertSame('failed', $batch->status);
+        $this->assertStringContainsString('Header kolom tidak ditemukan', $batch->message);
+        $this->actingAs($this->produksi)->get(route('imports.show', $batch))->assertOk()->assertSee('Header kolom tidak ditemukan')->assertDontSee('Simpan ke database');
+    }
+
+    public function test_commit_message_shows_saved_row_count(): void
+    {
+        $batch = $this->preview($this->fileA(), $this->produksi);
+
+        $this->actingAs($this->produksi)->post(route('imports.commit', $batch))
+            ->assertRedirect(route('imports.show', $batch))->assertSessionHas('success', '5 baris berhasil disimpan.');
+    }
+
+    public function test_rollback_deletes_imported_rows_and_restores_replaced_ones(): void
+    {
+        $first = $this->import($this->fileA());
+        $revision = $this->fileA();
+        $revision[0] = $this->row($this->d1, 1, 'CUTP-501', '450001', '07:00', '10:00', 1500);
+        array_pop($revision); // shift 2 baris CUTC-503 hilang
+        $second = $this->import($revision);
+        $this->assertSame(1500, (int) $this->active($this->d1, 1)->where('order_no', '450001')->value('ok_qty'));
+
+        // import lama yang sudah digantikan tidak bisa dibatalkan
+        $this->actingAs($this->produksi)->post(route('imports.rollback', $first), ['reason' => 'salah file'])
+            ->assertRedirect()->assertSessionHas('error', fn ($m) => str_contains($m, 'sudah diganti import lain'));
+        $this->actingAs($this->produksi)->post(route('imports.rollback', $second), ['reason' => ''])->assertSessionHasErrors('reason');
+        $karu = User::create(['name' => 'Karu', 'username' => 'karu.uji', 'password' => 'rahasia123', 'role' => 'karu']);
+        $this->actingAs($karu)->post(route('imports.rollback', $second), ['reason' => 'salah file'])->assertForbidden();
+
+        $this->actingAs($this->produksi)->get(route('imports.show', $second))->assertOk()
+            ->assertSee('Batalkan import ini')->assertSee('5 baris data lama yang tadi diganti akan dipulihkan');
+        $this->actingAs($this->produksi)->get(route('imports.show', $first))->assertOk()->assertSee('Tidak bisa dibatalkan');
+
+        // batalkan import terbaru: datanya hilang, data import pertama kembali persis
+        $this->actingAs($this->produksi)->post(route('imports.rollback', $second), ['reason' => 'salah file revisi'])
+            ->assertRedirect(route('imports.show', $second))->assertSessionHas('success', 'Import dibatalkan: 4 baris dihapus, 5 baris lama dipulihkan.');
+        $this->assertSame('rolled_back', $second->fresh()->status);
+        $this->assertSame(1700, (int) $this->active($this->d1, 1)->where('order_no', '450001')->value('ok_qty'));
+        $this->assertSame(5, DB::table('production_reports')->where('import_batch_id', $first->id)->whereNull('deleted_at')->count());
+        $this->assertSame(1700 + 2850 + 560, $this->summaryOk($this->d1, 1));
+        $this->assertSame(2100 + 3000, $this->summaryOk($this->d1, 2));
+        $this->assertDatabaseHas('activity_logs', ['action' => 'delete', 'subject_id' => $second->id]);
+
+        // setelah dibatalkan, import pertama jadi data terbaru lagi dan bisa dibatalkan juga (data kosong)
+        $this->actingAs($this->produksi)->post(route('imports.rollback', $first), ['reason' => 'kosongkan uji'])->assertSessionHas('success');
+        $this->assertSame(0, $this->active($this->d1)->count());
+    }
+
+    public function test_old_import_rollback_needs_master(): void
+    {
+        $batch = $this->import([$this->row($this->old, 1, 'CUTP-501', '450070', '07:00', '08:00', 100)]);
+
+        $this->actingAs($this->produksi)->post(route('imports.rollback', $batch), ['reason' => 'salah file'])
+            ->assertSessionHas('error', fn ($m) => str_contains($m, 'hanya bisa dibatalkan Admin Master'));
+        $this->master->update(['must_change_password' => false]); // akun seed wajib ganti password dulu
+        $this->actingAs($this->master)->post(route('imports.rollback', $batch), ['reason' => 'salah file'])->assertSessionHas('success');
+        $this->assertSame(0, $this->active($this->old)->count());
+    }
+
     public function test_night_shift_across_midnight(): void
     {
         $this->import([$this->row($this->d1, 3, 'CUTP-501', '450030', '23:00', '07:00', 1200, ['dt' => ['Seting Awal' => 30]])]);

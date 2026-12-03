@@ -142,6 +142,10 @@ class PackingSheetExport
         $ws->setCellValue('K8', 'DEFECT & ALAT BANTU');
         $ws->getStyle('K8')->getFont()->setSize(6.5);
         $ws->setCellValue('L8', 'KESESUAIAN PROSES REPAIR TERHADAP STD');
+        // repair tidak mengisi IK / PS: teks bawaan "IK : Sesuai/ TDK Sesuai" dikosongkan
+        for ($r = self::FIRST_ROW; $r < self::FIRST_ROW + self::PER_PAGE * 2; $r++) {
+            $ws->setCellValue("L{$r}", null);
+        }
     }
 
     /** @param  array{date: Carbon, shift: string, karu: ?string, area: string}  $h */
@@ -204,7 +208,7 @@ class PackingSheetExport
         // Kesesuaian proses terhadap IK / PS (hanya packing): Sesuai = hijau, TDK Sesuai = merah; repair tidak mengisi → "-"
         if ($repair) {
             $ws->setCellValue("L{$r}", '-');
-            $ws->setCellValue("L{$r2}", null);
+            $ws->getStyle("L{$r}")->getAlignment()->setHorizontal('center')->setVertical('center');
         }
         foreach (["L{$r}" => ['IK', $c->ik_ok], "L{$r2}" => ['PS', $c->ps_ok]] as $cell => [$label, $ok]) {
             if ($ok === null) {
@@ -224,7 +228,7 @@ class PackingSheetExport
         if ($withKaru) {
             $notes[] = 'Karu: '.($c->form?->karuLabel() ?? '-').' · Shift '.$c->form?->shift;
         }
-        $notes[] = 'No. PRO: '.$c->order_no.($c->ncr_no ? ' · No. NCR: '.$c->ncr_no : '');
+        $notes[] = implode(' · ', array_filter([$c->order_no ? 'No. PRO: '.$c->order_no : null, $c->ncr_no ? 'No. NCR: '.$c->ncr_no : null])) ?: 'No. PRO: -';
         if ($repair && ($dept = $c->departmentText())) {
             $notes[] = 'Req. dept: '.$dept;
         }

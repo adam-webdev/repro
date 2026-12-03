@@ -5,13 +5,19 @@ namespace App\Http\Controllers;
 use App\Models\ActivityLog;
 use App\Models\Area;
 use App\Models\FormOption;
+use App\Models\Machine;
 use App\Models\ProductionForm;
 use App\Models\User;
+use App\Services\Export\SafeRow;
 use App\Services\KaruFormService;
 use App\Services\MonitoringDailyService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\View\View;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Common\Entity\Style\Style;
 use OpenSpout\Writer\XLSX\Writer;
@@ -21,29 +27,66 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
 class ProductionFormController extends Controller
 {
     /** Filter halaman daftar yang dibawa kembali setelah hapus. */
-    private const LIST_FILTERS = ['from', 'to', 'shift', 'area_id', 'user_id', 'machine_id', 'page'];
+    private const LIST_FILTERS = ['from', 'to', 'shift', 'area_id', 'user_id', 'machine_id', 'dt', 'page'];
+
+    /** Nilai filter area untuk form yang diisi "Semua area" (tanpa area). */
+    public const NO_AREA = 'semua';
 
     public function __construct(private KaruFormService $service) {}
 
-    public function index(Request $request)
+    /** Daftar tanggal yang punya Form Rekapan (sesuai filter), seperti Form Daily Supervisor: tanggal → area → data. */
+    public function index(Request $request): View
     {
         $user = $request->user();
         [$query, $from, $to] = $this->filtered($request);
+        $levels = config('production.dt_levels');
 
-        $forms = $query
-            ->with(['user.employee', 'area', 'creator', 'updater', 'items.machine:id,code', 'items.problems', 'items' => fn ($q) => $q->withCount('attachments')])
-            ->orderByDesc('form_date')->orderByDesc('shift')->orderByDesc('id')
-            ->paginate(25)->withQueryString();
-        // halaman terakhir habis setelah dihapus -> pindah ke halaman terakhir yang masih ada isinya
-        if ($forms->isEmpty() && $forms->currentPage() > 1) {
-            return redirect($forms->url($forms->lastPage()));
-        }
+        $forms = $query->select(['production_forms.id', 'production_forms.form_date', 'production_forms.area_id', 'production_forms.user_id'])
+            ->addSelect(['dt_minutes' => ProductionForm::dtMinutesQuery()]);
+        $days = DB::query()->fromSub($forms, 'x')
+            ->selectRaw('form_date, COUNT(*) forms, COUNT(DISTINCT COALESCE(area_id, 0)) areas, COUNT(DISTINCT user_id) karus, SUM(dt_minutes) dt,
+                SUM(CASE WHEN dt_minutes <= ? THEN 1 ELSE 0 END) good,
+                SUM(CASE WHEN dt_minutes > ? AND dt_minutes < ? THEN 1 ELSE 0 END) warn,
+                SUM(CASE WHEN dt_minutes >= ? THEN 1 ELSE 0 END) crit', [$levels['good_max'], $levels['good_max'], $levels['crit_min'], $levels['crit_min']])
+            ->groupBy('form_date')->orderByDesc('form_date')
+            ->paginate(31)->withQueryString();
 
         return view('forms.production.index', [
-            'forms' => $forms, 'from' => $from, 'to' => $to,
+            'days' => $days, 'from' => $from, 'to' => $to,
             'areas' => Area::orderBy('name')->get(['id', 'name']),
+            'machines' => Machine::orderBy('code')->get(['id', 'code']),
             'karus' => User::where('role', 'karu')->orderBy('name')->get(['id', 'name']),
             'canCreate' => $user->hasRole('karu'),
+        ]);
+    }
+
+    /** Kartu area pada satu tanggal (filter lain tetap berlaku). */
+    public function day(Request $request, string $date): View
+    {
+        $date = $this->parseDate($date);
+
+        return view('forms.production.day', [
+            'date' => Carbon::parse($date),
+            'cards' => $this->areaCards($request, $date),
+            'canCreate' => $request->user()->hasRole('karu'),
+        ]);
+    }
+
+    /** Semua Form Rekapan satu area pada satu tanggal (filter lain tetap berlaku), urut shift. */
+    public function area(Request $request, string $date, string $area): View
+    {
+        $date = $this->parseDate($date);
+        $areaModel = $this->resolveArea($area);
+        [$query] = $this->filtered($request, $date, $area);
+
+        return view('forms.production.area', [
+            'date' => Carbon::parse($date),
+            'area' => $areaModel,
+            'areaKey' => $area,
+            'forms' => $query
+                ->with(['user.employee', 'substituteFor', 'area', 'creator', 'updater', 'items.machine:id,code', 'items.problems', 'items' => fn ($q) => $q->withCount('attachments')])
+                ->orderBy('shift')->orderBy('id')->get(),
+            'canCreate' => $request->user()->hasRole('karu'),
         ]);
     }
 
@@ -60,7 +103,7 @@ class ProductionFormController extends Controller
             $writer->addRow(Row::fromValuesWithStyle([
                 'Tanggal', 'Shift', 'Karu', 'Area', 'Mesin', 'Jenis Mesin', 'No. PRO', 'Dimensi', 'Start Jam Planning', 'Qty Planning (pcs)',
                 'Waktu Kerja (mnt)', 'Cutting Time (mnt)', 'Std Output (pcs/jam)', 'Act Output (pcs/jam)', 'Hasil OK (pcs)',
-                'Reject (pcs)', 'Alasan Reject', 'Hasil NC (pcs)', 'Productivity %', 'Set Up (mnt)', 'Bongkar (mnt)', 'Downtime (mnt)',
+                'Reject (pcs)', 'Keterangan Reject', 'Hasil NC (pcs)', 'Keterangan NC', 'Productivity %', 'Set Up (mnt)', 'Bongkar (mnt)', 'Downtime (mnt)',
                 'Rincian Set Up / Bongkar / DT', 'Keterangan',
             ], (new Style)->withFontBold(true)));
 
@@ -70,13 +113,13 @@ class ProductionFormController extends Controller
                     $minutes = fn (string $kind) => (int) $it->problems->where('kind', $kind)->sum('minutes');
                     $pcs = (int) $it->ok_qty + (int) $it->second_grade_qty + (int) $it->nc_qty;
                     $notes = array_filter([$it->note, ...$it->attachments->map(fn ($a) => 'Foto: '.$a->url())->all()]);
-                    $writer->addRow(Row::fromValues([
+                    $writer->addRow(SafeRow::fromValues([
                         $form->form_date->format('Y-m-d'), $form->shift, $form->karuLabel(), $form->area?->name ?? 'Semua area',
                         $it->machine?->code, $types[$it->machine_type] ?? $it->machine_type, $it->order_no, $it->dimension,
                         $it->planned_start ? substr($it->planned_start, 0, 5) : null, $it->planned_qty,
                         $it->working_minutes, $it->cutting_minutes,
                         $it->std_output !== null ? (float) $it->std_output : null, $it->act_output !== null ? (float) $it->act_output : null,
-                        $it->ok_qty, $it->second_grade_qty, $it->reject_reason, $it->nc_qty,
+                        $it->ok_qty, $it->second_grade_qty, $it->reject_reason, $it->nc_qty, $it->nc_reason,
                         MonitoringDailyService::productivity($pcs, (float) $it->planned_qty),
                         $minutes('setup'), $minutes('bongkar'), $minutes('dt'),
                         $it->problems->map(fn ($p) => (['setup' => 'Set Up', 'bongkar' => 'Bongkar'][$p->kind] ?? 'DT').': '
@@ -91,7 +134,14 @@ class ProductionFormController extends Controller
 
     public function create(Request $request)
     {
-        return view('forms.production.form', ['form' => null, 'config' => $this->service->formConfig(), 'payload' => null]);
+        // dari tombol + di kartu area: tanggal & area sudah terisi
+        return view('forms.production.form', [
+            'form' => null, 'config' => $this->service->formConfig(), 'payload' => null,
+            'defaults' => [
+                'form_date' => self::validDate(self::queryText($request, 'date')),
+                'area_id' => Area::whereKey($request->integer('area_id'))->value('id'),
+            ],
+        ]);
     }
 
     public function store(Request $request)
@@ -132,7 +182,7 @@ class ProductionFormController extends Controller
                     'working_minutes' => $it->working_minutes, 'cutting_minutes' => $it->cutting_minutes,
                     'std_output' => $it->std_output !== null ? (float) $it->std_output : null,
                     'act_output' => $it->act_output !== null ? (float) $it->act_output : null,
-                    'ok_qty' => $it->ok_qty, 'second_grade_qty' => $it->second_grade_qty, 'reject_reason' => $it->reject_reason, 'nc_qty' => $it->nc_qty, 'note' => $it->note,
+                    'ok_qty' => $it->ok_qty, 'second_grade_qty' => $it->second_grade_qty, 'reject_reason' => $it->reject_reason, 'nc_qty' => $it->nc_qty, 'nc_reason' => $it->nc_reason, 'note' => $it->note,
                     'problems' => $it->problems->map(fn ($p) => [
                         'kind' => $p->kind, 'option_id' => $p->form_option_id ?? ($p->other_text ? 'other' : ''),
                         'other_text' => $p->other_text, 'minutes' => $p->minutes,
@@ -180,29 +230,117 @@ class ProductionFormController extends Controller
     /** Daftar Form Rekapan dengan filter (tanggal, shift, area, ...) dan halaman yang sedang dibuka. */
     private function listUrl(Request $request): string
     {
+        // dari halaman area (tanggal + area): kembali ke halaman itu; hanya alamat halaman area Form Rekapan sendiri yang diterima
+        $back = self::queryText($request, 'back');
+        $pattern = '#^'.preg_quote(route('forms.production.index'), '#').'/hari/\d{4}-\d{2}-\d{2}/(\d+|'.self::NO_AREA.')(\?[A-Za-z0-9_=&%.\-]*)?$#D';
+        if ($back !== null && preg_match($pattern, $back)) {
+            return $back;
+        }
+
         return route('forms.production.index', array_filter($request->only(self::LIST_FILTERS), fn ($v) => $v !== null && $v !== ''));
     }
 
     /**
-     * Query Form Rekapan sesuai filter halaman daftar (karu hanya miliknya sendiri).
+     * Kartu per area pada satu tanggal (seperti Form Daily Supervisor): jumlah form, karu, shift & sebaran warna DT.
+     *
+     * @return Collection<int, array{key: string, name: string, forms: int, karus: int, shifts: array<int, int>, dt: int, levels: array<string, int>}>
+     */
+    private function areaCards(Request $request, string $date): Collection
+    {
+        [$query] = $this->filtered($request, $date, false);
+        $rows = $query->select(['production_forms.id', 'production_forms.area_id', 'production_forms.user_id', 'production_forms.shift'])
+            ->addSelect(['dt_minutes' => ProductionForm::dtMinutesQuery()])
+            ->get()
+            ->groupBy(fn ($f) => $f->area_id ?? self::NO_AREA);
+
+        $card = function (string $key, string $name) use ($rows) {
+            $forms = $rows->get($key, collect());
+
+            return [
+                'key' => $key, 'name' => $name,
+                'forms' => $forms->count(),
+                'karus' => $forms->pluck('user_id')->unique()->count(),
+                'shifts' => $forms->pluck('shift')->unique()->sort()->values()->all(),
+                'dt' => (int) $forms->sum('dt_minutes'),
+                'levels' => collect(ProductionForm::DT_LEVELS)
+                    ->map(fn ($label, $level) => $forms->filter(fn ($f) => ProductionForm::dtLevel((int) $f->dt_minutes) === $level)->count())->all(),
+            ];
+        };
+
+        $cards = Area::orderBy('name')->get(['id', 'name'])->map(fn (Area $a) => $card((string) $a->id, $a->name));
+        if ($rows->has(self::NO_AREA)) {
+            $cards->push($card(self::NO_AREA, 'Semua area'));
+        }
+
+        return $cards->values();
+    }
+
+    /**
+     * Query Form Rekapan sesuai filter (karu hanya miliknya sendiri).
+     * $date: satu tanggal saja; $area: kunci area dari URL, false = tanpa filter area, null = dari isian filter.
      *
      * @return array{0: Builder<ProductionForm>, 1: string, 2: string}
      */
-    private function filtered(Request $request): array
+    private function filtered(Request $request, ?string $date = null, string|false|null $area = null): array
     {
         $user = $request->user();
-        $to = $request->input('to') ?: now()->toDateString();
-        $from = $request->input('from') ?: now()->subDays(6)->toDateString();
+        // isian filter dari URL: hanya teks & tanggal yang valid dipakai (array / tanggal ngawur diabaikan, tidak error)
+        $to = $date ?? self::validDate(self::queryText($request, 'to')) ?? now()->toDateString();
+        $from = $date ?? self::validDate(self::queryText($request, 'from')) ?? now()->subDays(29)->toDateString();
+        $area ??= self::queryText($request, 'area_id') ?? '';
+        $dt = self::queryText($request, 'dt') ?? '';
 
         $query = ProductionForm::query()
-            ->whereBetween('form_date', [$from, $to])
+            ->whereDate('form_date', '>=', $from)->whereDate('form_date', '<=', $to)
             ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
             ->when($request->filled('shift'), fn ($q) => $q->where('shift', $request->integer('shift')))
-            ->when($request->filled('area_id'), fn ($q) => $q->where('area_id', $request->integer('area_id')))
+            ->when($area === self::NO_AREA, fn ($q) => $q->whereNull('area_id'))
+            ->when(is_string($area) && ctype_digit($area), fn ($q) => $q->where('area_id', (int) $area))
             ->when($request->filled('user_id') && $user->role !== 'karu', fn ($q) => $q->where('user_id', $request->integer('user_id')))
-            ->when($request->filled('machine_id'), fn ($q) => $q->whereHas('items', fn ($i) => $i->where('machine_id', $request->integer('machine_id'))));
+            ->when($request->filled('machine_id'), fn ($q) => $q->whereHas('items', fn ($i) => $i->where('machine_id', $request->integer('machine_id'))))
+            ->when(isset(ProductionForm::DT_LEVELS[$dt]), function ($q) use ($dt) {
+                $levels = config('production.dt_levels');
+                match ($dt) {
+                    'good' => $q->where(ProductionForm::dtMinutesQuery(), '<=', $levels['good_max']),
+                    'warn' => $q->where(ProductionForm::dtMinutesQuery(), '>', $levels['good_max'])->where(ProductionForm::dtMinutesQuery(), '<', $levels['crit_min']),
+                    'crit' => $q->where(ProductionForm::dtMinutesQuery(), '>=', $levels['crit_min']),
+                };
+            });
 
         return [$query, $from, $to];
+    }
+
+    private function parseDate(string $date): string
+    {
+        $valid = self::validDate($date);
+        abort_unless($valid, 404);
+
+        return $valid;
+    }
+
+    /** Tanggal Y-m-d yang benar-benar ada (2026-02-31 ditolak), selain itu null. */
+    private static function validDate(?string $date): ?string
+    {
+        if ($date === null || ! preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $date, $m) || ! checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return null;
+        }
+
+        return $date;
+    }
+
+    /** Isian teks dari request; array atau kosong dianggap tidak diisi. */
+    private static function queryText(Request $request, string $key): ?string
+    {
+        $value = $request->input($key);
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    private function resolveArea(string $area): ?Area
+    {
+        abort_unless($area === self::NO_AREA || ctype_digit($area), 404);
+
+        return $area === self::NO_AREA ? null : Area::findOrFail((int) $area);
     }
 
     private function authorizeView(Request $request, ProductionForm $form): void

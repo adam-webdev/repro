@@ -32,7 +32,7 @@
                     </select></label>
                 <label class="block"><span class="label">Jabatan</span>
                     <input name="position" value="{{ old('position', $employee->position) }}" maxlength="60" list="positions" placeholder="mis. Kepala Regu" class="input w-full">
-                    <datalist id="positions"><option value="Kepala Regu"><option value="Admin Produksi"><option value="Supervisor"><option value="Foreman"><option value="Manager"></datalist></label>
+                    <datalist id="positions"><option value="Kepala Regu"><option value="Supervisor"><option value="Foreman"><option value="Manager"></datalist></label>
                 <label class="block"><span class="label">Email (opsional)</span>
                     <input name="email" type="email" value="{{ old('email', $employee->email) }}" class="input w-full @error('email') is-invalid @enderror"></label>
             </div>

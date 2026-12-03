@@ -24,6 +24,9 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  */
 class PackingFormController extends Controller
 {
+    /** Jam mulai hari produksi (menit): jam cek sebelum ini dianggap lewat tengah malam saat diurutkan. */
+    private const DAY_START = 7 * 60;
+
     public function __construct(private KaruFormService $service) {}
 
     /** Lembar gabungan satu jenis (packing / repair) + area pada satu tanggal: semua karu, urut shift lalu jam cek. */
@@ -197,21 +200,19 @@ class PackingFormController extends Controller
 
     /**
      * Semua pengecekan satu jenis (+ area bila dipilih) pada satu tanggal (form yang tidak dihapus), dari semua karu.
-     * Urut shift, lalu jam cek; jam lewat tengah malam pada shift malam ditaruh setelah jam sebelum tengah malam.
+     * Urut shift, lalu jam cek; jam sebelum 07:00 (lewat tengah malam) ditaruh setelah jam malam di shift yang sama.
      *
      * @return Collection<int, PackingCheck>
      */
     private function sheetChecks(string $kind, string $date, ?string $area = null): Collection
     {
-        $shiftStart = collect(config('production.karu_shifts'))->map(fn ($s) => self::minutes($s['start']));
-
         return PackingCheck::query()
             ->whereHas('form', fn ($q) => $q->where('kind', $kind)->whereDate('form_date', $date)->when($area, fn ($q) => $q->where('packing_area', $area)))
             ->with(['form.user.employee', 'form.substituteFor', 'customer', 'packaging', 'repairType', 'options', 'attachments', 'pipePhotos'])
             ->get()
-            ->sortBy(function (PackingCheck $c) use ($shiftStart) {
+            ->sortBy(function (PackingCheck $c) {
                 $time = $c->check_time ? self::minutes($c->check_time) : 0;
-                if ($time < ($shiftStart[$c->form->shift] ?? 0)) {
+                if ($time < self::DAY_START) {
                     $time += 1440;
                 }
 

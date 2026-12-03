@@ -54,14 +54,18 @@ class ImportService
         file_put_contents($batch->parsedPath(), json_encode($rows));
 
         $errors = collect($parser->issues)->where('level', 'error')->count();
+        // tanpa baris valid tidak ada yang bisa disimpan: tandai gagal dengan alasannya (mis. header kolom tidak ditemukan)
+        $firstError = collect($parser->issues)->firstWhere('level', 'error')['message'] ?? null;
         $batch->update([
             'type' => $type,
-            'status' => 'preview',
+            'status' => count($rows) === 0 ? 'failed' : 'preview',
             'rows_total' => count($rows) + $errors,
             'rows_valid' => count($rows),
             'rows_error' => $errors,
             'groups' => $groups,
-            'message' => count($rows) === 0 ? 'Tidak ada baris valid untuk diimport.' : null,
+            'message' => count($rows) === 0
+                ? 'Tidak ada baris valid untuk diimport.'.($firstError && $errors === 1 ? ' '.$firstError : ($errors ? " {$errors} baris error, lihat daftar di bawah." : ' File tidak berisi data.'))
+                : null,
         ]);
 
         return $batch;
@@ -134,7 +138,7 @@ class ImportService
                     $origin[$date.'|'.$shift] = [$first->created_at, $first->created_by];
                 }
                 array_push($oldOrderIds, ...(clone $old)->whereNotNull('production_order_id')->distinct()->pluck('production_order_id')->all());
-                $replaced += (clone $old)->update(['deleted_at' => $now, 'deleted_by' => $user?->id]);
+                $replaced += (clone $old)->update(['deleted_at' => $now, 'deleted_by' => $user?->id, 'replaced_by_batch_id' => $batch->id]);
             }
 
             $lookups = $this->buildLookups($rows);
@@ -411,6 +415,57 @@ class ImportService
             'removed' => count($old),
             'removed_rows' => array_slice(array_values(array_map(fn ($o) => ['machine' => $o['Mesin'], 'order' => $o['Order'], 'start' => $o['Mulai']], $old)), 0, 60),
         ];
+    }
+
+    /**
+     * Batalkan satu import yang sudah tersimpan: baris dari import ini dihapus (soft delete) dan data lama yang tadi
+     * digantikannya dipulihkan. Hanya bila data import ini masih data terbaru (belum diganti import lain / dihapus).
+     *
+     * @return array{deleted: int, restored: int}
+     */
+    public function rollback(ImportBatch $batch, User $user, string $reason): array
+    {
+        return $this->exclusive(function () use ($batch, $user, $reason) {
+            $batch = $batch->fresh();
+            if ($batch->type !== 'daily' || $batch->status !== 'done') {
+                throw new RuntimeException('Hanya import laporan harian yang sudah tersimpan yang bisa dibatalkan.');
+            }
+            $mine = DB::table('production_reports')->where('import_batch_id', $batch->id);
+            $active = (clone $mine)->whereNull('deleted_at')->count();
+            if ($active !== (clone $mine)->count()) {
+                throw new RuntimeException('Sebagian data import ini sudah diganti import lain atau dihapus, jadi tidak bisa dibatalkan otomatis. '
+                    .'Batalkan dulu import yang lebih baru, atau hapus per tanggal + shift.');
+            }
+            $groups = (clone $mine)->selectRaw('production_date d, shift s, COUNT(*) c')->groupBy('production_date', 'shift')->get()
+                ->map(fn ($g) => ['date' => Carbon::parse($g->d)->toDateString(), 'shift' => (int) $g->s, 'existing' => (int) $g->c])->all();
+            if ($locked = $this->lockedGroups($groups, $user)) {
+                throw new RuntimeException('Data lebih lama dari '.config('production.lock_days').' hari hanya bisa dibatalkan Admin Master: '.implode(', ', $locked));
+            }
+
+            $replaced = DB::table('production_reports')->where('replaced_by_batch_id', $batch->id)->whereNotNull('deleted_at');
+            $orderIds = array_merge(
+                (clone $mine)->whereNotNull('production_order_id')->distinct()->pluck('production_order_id')->all(),
+                (clone $replaced)->whereNotNull('production_order_id')->distinct()->pluck('production_order_id')->all(),
+            );
+            $deleted = 0;
+            $restored = 0;
+            DB::transaction(function () use ($mine, $replaced, $user, $orderIds, &$deleted, &$restored) {
+                $deleted = (clone $mine)->whereNull('deleted_at')->update(['deleted_at' => now(), 'deleted_by' => $user->id]);
+                $restored = (clone $replaced)->update(['deleted_at' => null, 'deleted_by' => null, 'replaced_by_batch_id' => null]);
+                $this->summaries->refreshOrders($orderIds);
+            });
+            $this->summaries->rebuildDates(array_unique(array_column($groups, 'date')));
+
+            $batch->update(['status' => 'rolled_back', 'message' => 'Dibatalkan '.now()->format('d/m/Y H:i').' oleh '.$user->name.': '.$reason]);
+            ActivityLog::record('delete', ['production_data', $batch->id, 'Batalkan import: '.$batch->file_name, null], ActivityLog::summaryPairs([
+                'Alasan' => $reason,
+                'Tanggal + shift' => collect($groups)->map(fn ($g) => Carbon::parse($g['date'])->format('d/m/Y').' S'.$g['shift'])->join(', '),
+                'Baris dihapus' => $deleted,
+                'Baris lama dipulihkan' => $restored ?: null,
+            ]), $user);
+
+            return ['deleted' => $deleted, 'restored' => $restored];
+        });
     }
 
     /** Tanggal+shift yang isinya di database tidak lagi sama dengan saat preview. */

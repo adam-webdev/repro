@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\ActivityLog;
+use App\Models\Area;
 use App\Models\Employee;
 use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
@@ -100,7 +101,7 @@ class AccessAndFormsTest extends TestCase
             'shift' => 2,
             'items' => [array_merge([
                 'machine_type' => 'laser', 'machine_id' => $laser->id, 'order_no' => '408894', 'dimension' => 'Ø10 × 1,3 × 862',
-                'planned_start' => '07:30', 'planned_qty' => 1200, 'working_minutes' => 430, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000,
+                'planned_start' => '07:30', 'planned_qty' => 1200, 'working_minutes' => 430, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Produksi lancar',
                 'problems' => [
                     ['kind' => 'setup', 'option_id' => $setup->id, 'minutes' => 20],
                     ['kind' => 'bongkar', 'option_id' => $bongkar->id, 'minutes' => 10],
@@ -118,13 +119,27 @@ class AccessAndFormsTest extends TestCase
         $bad = $payload(['problems' => [['kind' => 'bongkar', 'option_id' => $setup->id, 'minutes' => 5]]]);
         $this->actingAs($karu)->postJson('/forms/produksi', $bad)->assertStatus(422)->assertJsonValidationErrors('items.0.problems.0.option_id');
 
-        // karu hanya 2 shift (07–18 & 18–07)
-        $this->actingAs($karu)->postJson('/forms/produksi', ['shift' => 3] + $payload())->assertStatus(422)->assertJsonValidationErrors('shift');
+        // shift cukup 1, 2, atau 3 (tanpa jam); selain itu / kosong ditolak
+        $this->actingAs($karu)->postJson('/forms/produksi', ['shift' => 4] + $payload())->assertStatus(422)->assertJsonValidationErrors('shift');
+        $this->actingAs($karu)->postJson('/forms/produksi', ['shift' => null] + $payload())->assertStatus(422)->assertJsonValidationErrors(['shift' => 'Pilih shift.']);
 
-        // kolom wajib (*); hasil 2nd grade, NC & keterangan boleh kosong (tidak dikirim di payload)
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['order_no' => null, 'dimension' => null, 'std_output' => null, 'ok_qty' => null, 'planned_start' => null, 'planned_qty' => null]))
-            ->assertStatus(422)->assertJsonValidationErrors(['items.0.order_no', 'items.0.dimension', 'items.0.std_output', 'items.0.ok_qty', 'items.0.planned_start', 'items.0.planned_qty'])
-            ->assertJsonMissingValidationErrors(['items.0.second_grade_qty', 'items.0.nc_qty', 'items.0.note']);
+        // tanggal: paling lama 31 hari ke belakang (01/01/1900 ditolak), format harus Y-m-d
+        $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => '1900-01-01'] + $payload())->assertStatus(422)
+            ->assertJsonValidationErrors(['form_date' => 'Tanggal paling lama 31 hari ke belakang ('.now()->subDays(31)->format('d/m/Y').').']);
+        $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => now()->subDays(32)->toDateString()] + $payload())->assertStatus(422)->assertJsonValidationErrors('form_date');
+        $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => 'kemarin'] + $payload())->assertStatus(422)->assertJsonValidationErrors('form_date');
+
+        // hasil (OK + Reject + NC) maksimal 150% qty planning: planning 10 hasil 5.000 ditolak; tepat 150% diterima (dicek di bawah)
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 10, 'ok_qty' => 5000]))->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.ok_qty' => 'Total hasil (OK + Reject + NC) 5.000 pcs melebihi 150% qty planning (maks. 15 pcs). Periksa hasil atau qty planning.']);
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 10, 'ok_qty' => 14, 'second_grade_qty' => 1, 'reject_reason' => 'Burry', 'nc_qty' => 1, 'nc_reason' => 'OD kurang']))
+            ->assertStatus(422)->assertJsonValidationErrors('items.0.ok_qty');
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 0]))->assertStatus(422)->assertJsonValidationErrors('items.0.planned_qty');
+
+        // kolom wajib (*), termasuk keterangan; reject & NC boleh kosong (tidak dikirim di payload)
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['order_no' => null, 'dimension' => null, 'std_output' => null, 'ok_qty' => null, 'planned_start' => null, 'planned_qty' => null, 'note' => '']))
+            ->assertStatus(422)->assertJsonValidationErrors(['items.0.order_no', 'items.0.dimension', 'items.0.std_output', 'items.0.ok_qty', 'items.0.planned_start', 'items.0.planned_qty', 'items.0.note'])
+            ->assertJsonMissingValidationErrors(['items.0.second_grade_qty', 'items.0.nc_qty']);
         $noMinutes = $payload(['problems' => [['kind' => 'setup', 'option_id' => $setup->id, 'minutes' => null]]]);
         $this->actingAs($karu)->postJson('/forms/produksi', $noMinutes)->assertStatus(422)->assertJsonValidationErrors('items.0.problems.0.minutes');
 
@@ -132,17 +147,20 @@ class AccessAndFormsTest extends TestCase
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['cutting_minutes' => 361]))
             ->assertStatus(422)->assertJsonValidationErrors('items.0.problem_minutes');
 
-        // Reject diisi → alasan reject wajib
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['second_grade_qty' => 5]))
-            ->assertStatus(422)->assertJsonValidationErrors('items.0.reject_reason');
+        // Reject diisi → keterangan reject wajib; Hasil NC diisi → keterangan NC wajib
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['second_grade_qty' => 5, 'nc_qty' => 2]))
+            ->assertStatus(422)->assertJsonValidationErrors([
+                'items.0.reject_reason' => 'Keterangan reject wajib diisi karena ada reject.',
+                'items.0.nc_reason' => 'Keterangan NC wajib diisi karena ada hasil NC.',
+            ]);
 
         // "Lainnya" tanpa teks ditolak
         $bad = $payload(['problems' => [['kind' => 'dt', 'option_id' => null, 'other_text' => '', 'minutes' => 5]]]);
         $this->actingAs($karu)->postJson('/forms/produksi', $bad)->assertStatus(422);
 
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['second_grade_qty' => 5, 'reject_reason' => 'Burry']))->assertOk()->assertJsonStructure(['redirect']);
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['second_grade_qty' => 5, 'reject_reason' => 'Burry', 'nc_qty' => 2, 'nc_reason' => 'OD kurang']))->assertOk()->assertJsonStructure(['redirect']);
         $form = ProductionForm::firstOrFail();
-        $this->assertSame('Burry', $form->items->first()->reject_reason);
+        $this->assertSame(['Burry', 'OD kurang', 'Produksi lancar'], [$form->items->first()->reject_reason, $form->items->first()->nc_reason, $form->items->first()->note]);
         $this->assertSame($karu->id, $form->user_id);
         $this->assertSame($karu->employee_id, $form->employee_id);
         $this->assertSame(4, $form->items->first()->problems()->count());
@@ -152,20 +170,21 @@ class AccessAndFormsTest extends TestCase
         $this->assertDatabaseHas('activity_logs', ['subject_type' => 'production_form', 'subject_id' => $form->id, 'action' => 'create', 'user_id' => $karu->id]);
 
         // edit: hasil OK berubah -> tercatat sebelum & sesudah
-        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload(['ok_qty' => 950, 'second_grade_qty' => 5, 'reject_reason' => 'Burry']))->assertOk();
+        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload(['ok_qty' => 950, 'second_grade_qty' => 5, 'reject_reason' => 'Burry', 'nc_qty' => 2, 'nc_reason' => 'OD kurang']))->assertOk();
         $log = ActivityLog::where('subject_id', $form->id)->where('action', 'update')->firstOrFail();
         $this->assertSame(1000, $log->changes['old']['Mesin #1 OK']);
         $this->assertSame(950, $log->changes['new']['Mesin #1 OK']);
         $this->assertSame('Jabatan karu', $log->user_position);
         $this->assertContains(['Mesin #1 OK', '1000', '950'], $log->changeRows());
         // karu: tabel & detail form miliknya + tombol Edit, tanpa nama / riwayat input
-        $this->actingAs($karu)->get('/forms/produksi')->assertOk()
+        $areaPage = route('forms.production.area', [$form->form_date->toDateString(), 'semua']);
+        $this->actingAs($karu)->get($areaPage)->assertOk()
             ->assertSee(route('forms.production.edit', $form))->assertSee('CUTL-501 · 408894')->assertDontSee('Terakhir diedit');
         $this->actingAs($karu)->get("/forms/produksi/{$form->id}")->assertOk()->assertDontSee('Lihat 1 perubahan')->assertDontSee('Terakhir diubah');
 
-        // admin produksi: melihat nama karu, siapa & kapan input / edit, tapi tidak bisa mengubah
+        // supervisor: melihat nama karu, siapa & kapan input / edit, tapi tidak bisa mengubah
         $admin = $this->makeUser('produksi');
-        $this->actingAs($admin)->get('/forms/produksi')->assertOk()
+        $this->actingAs($admin)->get($areaPage)->assertOk()
             ->assertSee($karu->name)->assertSee('Terakhir diedit')->assertDontSee(route('forms.production.edit', $form));
         $this->actingAs($admin)->get("/forms/produksi/{$form->id}")->assertOk()->assertSee('Terakhir diubah')->assertSee('Lihat 1 perubahan');
         $this->actingAs($admin)->get("/forms/produksi/{$form->id}/edit")->assertForbidden();
@@ -183,6 +202,107 @@ class AccessAndFormsTest extends TestCase
         $this->assertDatabaseCount('production_form_items', 1);
     }
 
+    public function test_production_list_goes_from_dates_to_area_cards_to_forms_with_colored_dt(): void
+    {
+        $karu = $this->makeUser('karu');
+        $machine = Machine::create(['code' => 'CUTL-501', 'type' => 'CUTL']);
+        [$a1, $a2] = [Area::create(['name' => 'Area 01']), Area::create(['name' => 'Area 02'])];
+        $date = now()->subDay()->toDateString();
+        $make = function (?Area $area, string $pro, array $problems, string $day) use ($karu, $machine) {
+            $form = ProductionForm::create(['form_date' => $day, 'shift' => 3, 'area_id' => $area?->id, 'user_id' => $karu->id]);
+            DB::table('production_forms')->where('id', $form->id)->update(['form_date' => $day]); // kolom DATE seperti di MySQL
+            $item = $form->items()->create(['machine_id' => $machine->id, 'machine_type' => 'laser', 'order_no' => $pro, 'ok_qty' => 100, 'note' => 'Lancar', 'sort' => 0]);
+            foreach ($problems as [$kind, $minutes]) {
+                $item->problems()->create(['kind' => $kind, 'other_text' => 'Uji', 'minutes' => $minutes]);
+            }
+        };
+        // DT dihitung dari problem DT saja: set up / bongkar tidak ikut warna DT
+        $make($a1, '400010', [['dt', 10], ['setup', 30], ['bongkar', 15]], $date);
+        $make($a1, '400015', [['dt', 15]], $date);
+        $make($a2, '400020', [['dt', 20]], $date);
+        $make($a2, '400099', [['dt', 5]], now()->subDays(2)->toDateString());
+        $supervisor = $this->makeUser('produksi');
+
+        // 1. daftar tanggal: ringkasan per tanggal
+        $this->actingAs($supervisor)->get('/forms/produksi')->assertOk()
+            ->assertSee(route('forms.production.day', $date))
+            ->assertSeeInOrder(['3 form · 2 area · 1 karu · DT 45 mnt', 'Hijau 1', 'Kuning 1', 'Merah 1'])
+            ->assertDontSee('CUTL-501 · 400010');
+        $this->actingAs($supervisor)->get('/forms/produksi?dt=crit')->assertOk()
+            ->assertSee(route('forms.production.day', ['date' => $date, 'dt' => 'crit']))->assertDontSee(route('forms.production.day', now()->subDays(2)->toDateString()));
+
+        // 2. kartu area pada tanggal itu
+        $this->actingAs($supervisor)->get(route('forms.production.day', $date))->assertOk()
+            ->assertSeeInOrder(['Area 01', '2 form · 1 karu', 'DT 25 mnt', 'Hijau 1', 'Kuning 1', 'Merah 0', 'Area 02', '1 form · 1 karu', 'DT 20 mnt'])
+            ->assertSee(route('forms.production.area', [$date, $a1->id]));
+
+        // 3. data form di area itu, kotak DT berwarna; filter DT ikut berlaku
+        $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a1->id]))->assertOk()
+            ->assertSeeInOrder(['400010', 'dt-good', '10 mnt'])->assertSeeInOrder(['400015', 'dt-warn', '15 mnt'])
+            ->assertDontSee('CUTL-501 · 400020');
+        $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a1->id, 'dt' => 'warn']))->assertOk()
+            ->assertSee('CUTL-501 · 400015')->assertDontSee('CUTL-501 · 400010');
+        $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a2->id]))->assertOk()
+            ->assertSeeInOrder(['400020', 'dt-crit', '20 mnt'])->assertDontSee('CUTL-501 · 400099');
+        $this->actingAs($supervisor)->get(route('forms.production.area', [$date, 'xyz']))->assertNotFound();
+        $this->assertSame('Supervisor', User::ROLES['produksi']);
+    }
+
+    public function test_old_production_form_stays_editable_on_its_own_date_and_exactly_150_percent_is_accepted(): void
+    {
+        $karu = $this->makeUser('karu');
+        $machine = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
+        $oldDate = now()->subDays(60)->toDateString();
+        $form = ProductionForm::create(['form_date' => $oldDate, 'shift' => 1, 'user_id' => $karu->id, 'created_by' => $karu->id]);
+        $payload = fn (string $date) => ['form_date' => $date, 'shift' => 1, 'items' => [[
+            'machine_id' => $machine->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
+            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 15, 'note' => 'Lancar',
+        ]]];
+
+        // data lama (60 hari lalu) tetap bisa diedit selama tanggalnya tidak diganti; hasil tepat 150% planning diterima
+        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload($oldDate))->assertOk();
+        $this->assertSame(15, $form->items()->sole()->ok_qty);
+        // dipindah ke tanggal lama lain → kena batas 31 hari
+        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload(now()->subDays(59)->toDateString()))
+            ->assertStatus(422)->assertJsonValidationErrors('form_date');
+    }
+
+    public function test_production_list_ignores_malformed_filters_and_rejects_bad_dates_and_areas(): void
+    {
+        $supervisor = $this->makeUser('produksi');
+
+        // filter dikirim sebagai array / teks ngawur: halaman tetap tampil, tidak error 500
+        $this->actingAs($supervisor)->get('/forms/produksi?from[]=x&to=bukan-tanggal&area_id[]=1&dt[]=crit&shift[]=1')->assertOk();
+        $this->actingAs($supervisor)->get('/forms/produksi?from=2026-02-31&dt=ungu')->assertOk();
+        $this->actingAs($supervisor)->get('/forms/produksi/export?from[]=x&area_id[]=1&dt[]=crit')->assertOk();
+
+        // tanggal yang tidak ada / area yang tidak ada → 404
+        $this->actingAs($supervisor)->get('/forms/produksi/hari/2026-02-31')->assertNotFound();
+        $this->actingAs($supervisor)->get('/forms/produksi/hari/2026-13-01/semua')->assertNotFound();
+        $this->actingAs($supervisor)->get('/forms/produksi/hari/2026-12-01/999')->assertNotFound();
+        $this->actingAs($supervisor)->get('/forms/produksi/hari/2026-12-01/semua')->assertOk();
+    }
+
+    public function test_production_export_writes_formula_like_text_as_plain_text(): void
+    {
+        $karu = $this->makeUser('karu');
+        $machine = Machine::create(['code' => 'CUTL-501', 'type' => 'CUTL']);
+        $form = ProductionForm::create(['form_date' => now()->subDay()->toDateString(), 'shift' => 1, 'user_id' => $karu->id]);
+        $form->items()->create(['machine_id' => $machine->id, 'machine_type' => 'laser', 'order_no' => '408894', 'ok_qty' => 10,
+            'note' => '=HYPERLINK("http://contoh.test","klik")', 'sort' => 0]);
+
+        $res = $this->actingAs($this->makeUser('produksi'))->get('/forms/produksi/export')->assertOk();
+        $tmp = tempnam(sys_get_temp_dir(), 'rek').'.xlsx';
+        file_put_contents($tmp, $res->streamedContent());
+        $ws = IOFactory::load($tmp)->getSheet(0);
+        @unlink($tmp);
+
+        $headers = $ws->rangeToArray('A1:'.$ws->getHighestColumn().'1')[0];
+        $cell = $ws->getCell([array_search('Keterangan', $headers, true) + 1, 2]);
+        $this->assertContains($cell->getDataType(), ['s', 'inlineStr'], 'isian "=..." tidak boleh menjadi rumus');
+        $this->assertSame('=HYPERLINK("http://contoh.test","klik")', (string) $cell->getValue());
+    }
+
     public function test_production_form_rejects_bad_pro_zero_std_output_wrong_machine_type_and_double_input(): void
     {
         $karu = $this->makeUser('karu');
@@ -190,8 +310,8 @@ class AccessAndFormsTest extends TestCase
         $other = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
         $dtLaser = FormOption::create(['group' => 'dt', 'machine_type' => 'laser', 'label' => 'Ganti Gas']);
         $item = fn (array $o = []) => array_merge([
-            'machine_type' => 'exs', 'machine_id' => $exs->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 100,
-            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000,
+            'machine_type' => 'exs', 'machine_id' => $exs->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 1000,
+            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Lancar',
         ], $o);
         $payload = fn (array $items) => ['form_date' => now()->subDay()->toDateString(), 'shift' => 1, 'items' => $items];
 
@@ -218,7 +338,7 @@ class AccessAndFormsTest extends TestCase
         $this->actingAs($karu)->get("/forms/produksi/{$form->id}")->assertOk();
     }
 
-    public function test_karu_deletes_several_production_forms_and_returns_to_the_filtered_list(): void
+    public function test_karu_deletes_several_production_forms_and_returns_to_the_area_page(): void
     {
         $karu = $this->makeUser('karu');
         $other = $this->makeUser('karu');
@@ -232,7 +352,7 @@ class AccessAndFormsTest extends TestCase
         $second = $form($karu, '2026-11-21');
         $kept = $form($karu, '2026-11-22');
         $foreign = $form($other, '2026-11-21');
-        $filtered = route('forms.production.index', ['from' => '2026-11-21', 'to' => '2026-11-21', 'shift' => 1]);
+        $filtered = route('forms.production.area', ['2026-11-21', 'semua', 'shift' => 1]);
 
         $this->actingAs($karu)->get($filtered)->assertOk()->assertSee(route('forms.production.destroy-many'));
 
@@ -244,13 +364,19 @@ class AccessAndFormsTest extends TestCase
             ->assertSessionHasErrors('ids');
 
         $this->actingAs($karu)->post(route('forms.production.destroy-many'), [
-            'ids' => [$first->id, $second->id], 'from' => '2026-11-21', 'to' => '2026-11-21', 'shift' => 1,
+            'ids' => [$first->id, $second->id], 'back' => $filtered,
         ])->assertRedirect($filtered)->assertSessionHas('success', '2 form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
         $this->assertSoftDeleted($first);
         $this->assertSoftDeleted($second);
         $this->assertNotSoftDeleted($kept);
         $this->assertSame(2, ActivityLog::where('action', 'delete')->count());
 
+        // alamat kembali di luar halaman area Form Rekapan diabaikan (cegah open redirect)
+        foreach (['https://contoh.com/forms/produksi/hari/2026-11-23/semua', route('forms.production.index').'/hari/2026-11-23/semua@contoh.com',
+            route('forms.production.index').'/hari/2026-11-23/semua'."\nX: y", '//contoh.com'] as $bad) {
+            $this->actingAs($karu)->delete(route('forms.production.destroy', $form($karu, '2026-11-23')), ['back' => $bad])
+                ->assertRedirect(route('forms.production.index'));
+        }
         // hapus satu dari daftar juga kembali ke filter yang sama
         $this->actingAs($karu)->delete(route('forms.production.destroy', $kept), ['from' => '2026-11-22', 'to' => '2026-11-22'])
             ->assertRedirect(route('forms.production.index', ['from' => '2026-11-22', 'to' => '2026-11-22']));

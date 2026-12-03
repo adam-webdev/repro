@@ -5,7 +5,6 @@
         'config' => $config,
         'payload' => $payload,
         'today' => now()->toDateString(),
-        'shifts' => config('production.karu_shifts'),
         'action' => $form ? route('forms.evaluation.update', $form) : route('forms.evaluation.store'),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),

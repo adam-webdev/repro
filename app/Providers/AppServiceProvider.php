@@ -5,8 +5,10 @@ namespace App\Providers;
 use App\Models\EvaluationCheck;
 use App\Models\PackingCheck;
 use App\Models\ProductionFormItem;
+use App\Services\Export\SafeTextValueBinder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\ServiceProvider;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -17,6 +19,9 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // export Excel (PhpSpreadsheet): isian berawalan "=" ditulis sebagai teks, bukan rumus
+        Cell::setValueBinder(new SafeTextValueBinder);
+
         Relation::morphMap([
             'production_item' => ProductionFormItem::class,
             'evaluation_check' => EvaluationCheck::class,

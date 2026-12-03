@@ -19,16 +19,22 @@
     <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <label class="block">
             <span class="label">Tanggal *</span>
-            <input type="date" class="input" x-model="f.form_date" max="{{ now()->toDateString() }}" :class="err('form_date') && 'is-invalid'" :data-error="err('form_date') ? 1 : null">
+            @php
+                // batas pilih tanggal: N hari ke belakang; form lama yang diedit tetap bisa memakai tanggal aslinya
+                $minDate = \App\Services\KaruFormService::minFormDate();
+                $oldDate = $form?->form_date?->toDateString();
+            @endphp
+            <input type="date" class="input" x-model="f.form_date" max="{{ now()->toDateString() }}" min="{{ $oldDate && $oldDate < $minDate ? $oldDate : $minDate }}" :class="err('form_date') && 'is-invalid'" :data-error="err('form_date') ? 1 : null">
             <span class="field-err" x-text="err('form_date')"></span>
         </label>
         <div>
             <span class="label">Shift *</span>
-            <div class="seg-lg">
-                @foreach (config('production.karu_shifts') as $s => $time)
-                    <button type="button" :class="Number(f.shift) === {{ $s }} && 'on'" @click="f.shift = {{ $s }}">Shift {{ $s }} <span class="font-normal opacity-70">{{ $time['start'] }}–{{ $time['end'] }}</span></button>
+            <div class="seg-lg" :class="err('shift') && 'is-invalid'" :data-error="err('shift') ? 1 : null">
+                @foreach (config('production.karu_shifts') as $s => $label)
+                    <button type="button" :class="Number(f.shift) === {{ $s }} && 'on'" @click="f.shift = {{ $s }}">{{ $label }}</button>
                 @endforeach
             </div>
+            <span class="field-err" x-text="err('shift')"></span>
         </div>
         @isset($packingAreas)
             {{-- Form Packing / Repair: area packing Eksisting / Ekspansi (bukan area mesin) --}}

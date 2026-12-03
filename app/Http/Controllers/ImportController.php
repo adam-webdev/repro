@@ -75,13 +75,20 @@ class ImportController extends Controller
             'warningCount' => $import->errors()->where('level', 'warning')->count(),
             'locked' => $import->type === 'daily' && $import->status === 'preview'
                 ? $service->lockedGroups($import->groups ?? [], $request->user()) : [],
+            // batalkan import: hanya bila semua barisnya masih data terbaru
+            'rollback' => $import->type === 'daily' && $import->status === 'done' ? [
+                'active' => DB::table('production_reports')->where('import_batch_id', $import->id)->whereNull('deleted_at')->count(),
+                'total' => DB::table('production_reports')->where('import_batch_id', $import->id)->count(),
+                'restorable' => DB::table('production_reports')->where('replaced_by_batch_id', $import->id)->whereNotNull('deleted_at')->count(),
+            ] : null,
         ]);
     }
 
     public function commit(ImportBatch $import, ImportService $service, Request $request)
     {
         try {
-            $service->commit($import, $request->user());
+            // commit() bekerja pada salinan terbaru batch: pakai hasilnya supaya jumlah baris yang tampil benar
+            $import = $service->commit($import, $request->user());
         } catch (RuntimeException $e) {
             return back()->with('error', $e->getMessage());
         }
@@ -94,7 +101,23 @@ class ImportController extends Controller
         return redirect()->route('imports.show', $import)->with('success', $msg.'.');
     }
 
-    /** Hapus seluruh data satu tanggal + shift (soft delete, wajib alasan, tercatat di log). */
+    /** Batalkan satu import yang sudah tersimpan: datanya dihapus, data lama yang diganti dipulihkan (wajib alasan, tercatat di log). */
+    public function rollback(ImportBatch $import, Request $request, ImportService $service): RedirectResponse
+    {
+        $data = $request->validate(['reason' => 'required|string|min:5|max:200'], [
+            'reason.required' => 'Alasan pembatalan wajib diisi.',
+            'reason.min' => 'Alasan minimal 5 karakter.',
+        ]);
+        try {
+            $result = $service->rollback($import, $request->user(), trim($data['reason']));
+        } catch (RuntimeException $e) {
+            return back()->with('error', $e->getMessage());
+        }
+
+        return redirect()->route('imports.show', $import)->with('success', 'Import dibatalkan: '.number_format($result['deleted'], 0, ',', '.').' baris dihapus'
+            .($result['restored'] ? ', '.number_format($result['restored'], 0, ',', '.').' baris lama dipulihkan' : '').'.');
+    }
+
     /** Admin Master: kosongkan seluruh data hasil import Excel (akun, master data & form karu tetap). */
     public function reset(Request $request, ProductionDataReset $reset): RedirectResponse
     {

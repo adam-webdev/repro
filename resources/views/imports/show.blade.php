@@ -19,6 +19,8 @@
 
     @if ($batch->status === 'failed')
         <x-alert type="crit">{{ $batch->message }}</x-alert>
+    @elseif ($batch->status === 'rolled_back')
+        <x-alert type="warn">Import ini sudah dibatalkan. {{ $batch->message }}</x-alert>
     @endif
 
     @if ($batch->status === 'preview' && $batch->rows_valid > 0)
@@ -47,6 +49,44 @@
         <x-alert type="ok">Tersimpan {{ $batch->committed_at?->format('d/m/Y H:i') }}: {{ number_format($batch->rows_imported, 0, ',', '.') }} baris
             @if ($batch->rows_replaced) · {{ number_format($batch->rows_replaced, 0, ',', '.') }} baris lama diganti @endif.
             <a href="{{ route('dashboard') }}" class="underline underline-offset-2 ml-1">Lihat dashboard</a></x-alert>
+
+        @if ($rollback)
+            {{-- batalkan import: hapus data import ini & pulihkan data lama yang digantikannya --}}
+            <div class="card card-pad space-y-3" x-data="{ open: false }">
+                <div class="flex flex-wrap items-center gap-3">
+                    <div class="flex-1 min-w-[240px]">
+                        <div class="card-title">Batalkan import ini</div>
+                        <div class="card-sub">
+                            @if ($rollback['active'] === $rollback['total'])
+                                {{ number_format($rollback['active'], 0, ',', '.') }} baris dari file ini akan dihapus
+                                @if ($rollback['restorable']) dan {{ number_format($rollback['restorable'], 0, ',', '.') }} baris data lama yang tadi diganti akan dipulihkan @endif.
+                                @if ($batch->rows_replaced > $rollback['restorable'])
+                                    <b>{{ number_format($batch->rows_replaced - $rollback['restorable'], 0, ',', '.') }} baris lama tidak bisa dipulihkan</b> (diganti sebelum fitur batalkan tersedia).
+                                @endif
+                            @else
+                                Tidak bisa dibatalkan: sebagian data import ini sudah diganti import lain atau dihapus.
+                            @endif
+                        </div>
+                    </div>
+                    @if ($rollback['active'] === $rollback['total'])
+                        <button type="button" class="btn btn-danger" @click="open = !open" x-show="!open">Batalkan import</button>
+                    @endif
+                </div>
+                @if ($rollback['active'] === $rollback['total'])
+                    <form method="POST" action="{{ route('imports.rollback', $batch) }}" x-show="open" x-cloak class="flex flex-wrap items-end gap-2.5"
+                          data-confirm="Batalkan import {{ $batch->file_name }}? Data dari file ini dihapus dan data lama dipulihkan." @submit="if (!confirm($el.dataset.confirm)) $event.preventDefault()">
+                        @csrf
+                        <label class="block flex-1 min-w-[240px]">
+                            <span class="label">Alasan pembatalan *</span>
+                            <input name="reason" class="input w-full" required minlength="5" maxlength="200" placeholder="mis. Salah file, tanggal keliru" value="{{ old('reason') }}">
+                            @error('reason')<span class="field-err">{{ $message }}</span>@enderror
+                        </label>
+                        <button type="button" class="btn" @click="open = false">Tutup</button>
+                        <button class="btn btn-danger">Batalkan import</button>
+                    </form>
+                @endif
+            </div>
+        @endif
     @endif
 
     @if ($isDaily && $groups)

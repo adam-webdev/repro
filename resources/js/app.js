@@ -952,8 +952,6 @@ const wibHour = () => {
         return new Date().getHours();
     }
 };
-/* Shift karu: 1 = 07–18, 2 = 18–07. Lewat tengah malam masih shift 2 dengan tanggal hari sebelumnya. */
-const guessShift = () => { const h = wibHour(); return h >= 7 && h < 18 ? 1 : 2; };
 const guessFormDate = (today) => {
     if (wibHour() >= 7) return today;
     const d = new Date(today + 'T12:00:00');
@@ -1001,6 +999,7 @@ function karuFormBase(cfg) {
                 jig_option_ids: ['jig_ids', 'jig_other_on', 'jig_other'], packaging_option_id: ['packaging_option_id', 'packaging_other'],
                 department_ids: ['department_ids', 'department_other_on', 'department_other'], visual_option_id: ['visual_option_id', 'visual_other'],
                 defect: ['defect', 'defect_other'], tool_ids: ['tool_ids', 'tool_other_on', 'tool_other'],
+                ok_qty: ['ok_qty', 'planned_qty', 'second_grade_qty', 'nc_qty'],
             };
             const parts = path.split('.');
             const last = parts.pop();
@@ -1037,15 +1036,6 @@ function karuFormBase(cfg) {
             if (positive && Number(s.replace(',', '.')) <= 0) return `${label} harus lebih dari 0.`;
             if (Math.abs(Number(s.replace(',', '.'))) > 100000) return `${label} maksimal 100000.`;
             return null;
-        },
-        /* Jam cek harus di dalam jam shift; shift malam melewati tengah malam. */
-        shiftTimeError(shift, time) {
-            const range = (cfg.shifts || { 1: { start: '07:00', end: '18:00' }, 2: { start: '18:00', end: '07:00' } })[shift];
-            if (!range || !time) return null;
-            const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-            const [t, a, b] = [m(time), m(range.start), m(range.end)];
-            const inside = a <= b ? t >= a && t <= b : t >= a || t <= b;
-            return inside ? null : `Jam cek ${time} di luar jam Shift ${shift} (${range.start}–${range.end}). Periksa jam atau shift.`;
         },
         machineCode(id) { return (this.cfg.machines || []).find(m => String(m.id) === String(id))?.code || ''; },
         /* Cari mesin: semua kata yang diketik harus ada di kode mesin (tidak peduli huruf besar / tanda hubung). */
@@ -1152,15 +1142,13 @@ function karuFormBase(cfg) {
         clearDraft() { try { localStorage.removeItem(this.draftKey); } catch (e) { /* abaikan */ } },
         /*
          * Draf yang dipulihkan di halaman isi baru: jam yang belum diubah manual (auto_time) diganti jam sekarang (WIB),
-         * tanggal & area mengikuti halaman yang dibuka, dan shift disesuaikan bila jam baru di luar shift draf.
+         * tanggal & area mengikuti halaman yang dibuka.
          * Halaman ubah (ada payload) tidak disentuh.
          */
         refreshDraftTimes(rows, field) {
             if (!this.draftRestored || cfg.payload) return;
-            let fresh = null;
-            rows.forEach(r => { if (r.auto_time !== false) { r[field] = fresh = wibTime(); } });
+            rows.forEach(r => { if (r.auto_time !== false) { r[field] = wibTime(); } });
             ['form_date', 'area_id', 'packing_area'].forEach(k => { if (cfg.defaults?.[k] && k in this.f) this.f[k] = cfg.defaults[k]; });
-            if (fresh && this.shiftTimeError(Number(this.f.shift), fresh)) this.f.shift = guessShift();
         },
         discardDraft() {
             if (!confirm('Buang isian yang belum tersimpan dan mulai dari awal?')) return;
@@ -1207,9 +1195,9 @@ Alpine.data('productionForm', (cfg) => ({
     init() {
         const p = cfg.payload;
         this.f = this.withDraft({
-            form_date: p?.form_date || guessFormDate(cfg.today),
-            shift: p?.shift || guessShift(),
-            area_id: p?.area_id || this.defaultArea(),
+            form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
+            shift: p?.shift || '',
+            area_id: p?.area_id || cfg.defaults?.area_id || this.defaultArea(),
             substitute_for_id: p?.substitute_for_id || '',
             items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, open: false, auto_time: false })),
         });
@@ -1222,7 +1210,7 @@ Alpine.data('productionForm', (cfg) => ({
     newItem(prev = null) {
         return { machine_type: prev?.machine_type || '', machine_id: prev?.machine_id || '', order_no: '', dimension: '', planned_start: wibTime(), auto_time: true, planned_qty: '',
             working_minutes: '', cutting_minutes: '', std_output: '', act_output: '',
-            ok_qty: '', second_grade_qty: '', reject_reason: '', nc_qty: '', note: '', problems: [], photos: [], open: true };
+            ok_qty: '', second_grade_qty: '', reject_reason: '', nc_qty: '', nc_reason: '', note: '', problems: [], photos: [], open: true };
     },
     addItem() {
         const prev = this.f.items[this.f.items.length - 1];
@@ -1236,6 +1224,15 @@ Alpine.data('productionForm', (cfg) => ({
         return this.cfg.machines.filter(m => !it.machine_type || m.type === it.machine_type);
     },
     hasReject(it) { return Number(it.second_grade_qty) > 0; },
+    hasNc(it) { return Number(it.nc_qty) > 0; },
+    /* Total hasil (OK + Reject + NC) melebihi batas % qty planning: pesan salah, null bila wajar / belum bisa dihitung. */
+    overPlanError(it) {
+        const plan = Number(it.planned_qty);
+        if (!(plan > 0) || it.ok_qty === '' || it.ok_qty === null) return null;
+        const result = (Number(it.ok_qty) || 0) + (Number(it.second_grade_qty) || 0) + (Number(it.nc_qty) || 0);
+        const pct = cfg.maxResultPercent || 150, max = Math.floor(plan * pct / 100);
+        return result > max ? `Total hasil (OK + Reject + NC) ${fmt(result)} pcs melebihi ${pct}% qty planning (maks. ${fmt(max)} pcs). Periksa hasil atau qty planning.` : null;
+    },
     /*
      * Selisih waktu kerja − cutting time = jatah menit untuk Set Up + Bongkar + Downtime.
      * null bila waktu kerja / cutting time belum diisi.
@@ -1312,8 +1309,15 @@ Alpine.data('productionForm', (cfg) => ({
             this.$nextTick(() => document.getElementById('item-' + over)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
             return;
         }
+        // hasil jauh melebihi planning (salah ketik): tandai kolom Hasil OK, server tetap memeriksa ulang
+        const planErrors = Object.fromEntries(this.f.items.map((it, i) => [`items.${i}.ok_qty`, this.overPlanError(it)]).filter(([, m]) => m).map(([k, m]) => [k, [m]]));
+        if (Object.keys(planErrors).length) {
+            this.f.items.forEach((it, i) => { if (planErrors[`items.${i}.ok_qty`]) it.open = true; });
+            this.showErrors(planErrors);
+            return;
+        }
         this.submit({
-            form_date: this.f.form_date, shift: Number(this.f.shift), area_id: this.clean(this.f.area_id),
+            form_date: this.f.form_date, shift: this.f.shift ? Number(this.f.shift) : null, area_id: this.clean(this.f.area_id),
             substitute_for_id: this.clean(this.f.substitute_for_id),
             items: this.f.items.map(it => ({
                 machine_type: it.machine_type || 'umum', machine_id: this.clean(it.machine_id), order_no: this.clean(it.order_no), dimension: this.clean(it.dimension),
@@ -1321,7 +1325,8 @@ Alpine.data('productionForm', (cfg) => ({
                 working_minutes: this.clean(it.working_minutes), cutting_minutes: this.clean(it.cutting_minutes),
                 std_output: this.clean(it.std_output), act_output: this.clean(it.act_output), ok_qty: this.clean(it.ok_qty),
                 second_grade_qty: this.clean(it.second_grade_qty), reject_reason: this.hasReject(it) ? this.clean((it.reject_reason || '').trim()) : null,
-                nc_qty: this.clean(it.nc_qty), note: this.clean(it.note),
+                nc_qty: this.clean(it.nc_qty), nc_reason: this.hasNc(it) ? this.clean((it.nc_reason || '').trim()) : null,
+                note: this.clean((it.note || '').trim()),
                 problems: it.problems.map(p => ({ kind: p.kind, option_id: this.optVal(p.option_id),
                     other_text: p.option_id === 'other' ? this.clean(p.other_text) : null, minutes: this.clean(p.minutes) })),
                 attachments: it.photos.filter(x => x.id).map(x => x.id),
@@ -1337,7 +1342,7 @@ Alpine.data('evaluationForm', (cfg) => ({
         const p = cfg.payload;
         this.f = this.withDraft({
             form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
-            shift: p?.shift || guessShift(),
+            shift: p?.shift || '',
             area_id: p?.area_id || cfg.defaults?.area_id || this.defaultArea(),
             substitute_for_id: p?.substitute_for_id || '',
             checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
@@ -1410,9 +1415,10 @@ Alpine.data('evaluationForm', (cfg) => ({
         const e = {}, f = this.f;
         const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
         const blank = (v) => String(v ?? '').trim() === '';
+        if (!f.shift) put('shift', 'Pilih shift.');
         f.checks.forEach((c, i) => {
             const k = (field) => `checks.${i}.${field}`;
-            put(k('check_time'), blank(c.check_time) ? 'Jam cek wajib diisi.' : this.shiftTimeError(Number(f.shift), c.check_time));
+            if (blank(c.check_time)) put(k('check_time'), 'Jam cek wajib diisi.');
             if (!c.machine_id) put(k('machine_id'), 'Mesin wajib dipilih.');
             if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
             if (blank(c.dimension)) put(k('dimension'), 'Size / dimensi wajib diisi.');
@@ -1449,7 +1455,7 @@ Alpine.data('evaluationForm', (cfg) => ({
         const errors = this.clientErrors();
         if (Object.keys(errors).length) { this.showErrors(errors); return; }
         this.submit({
-            form_date: this.f.form_date, shift: Number(this.f.shift), area_id: n(this.f.area_id),
+            form_date: this.f.form_date, shift: this.f.shift ? Number(this.f.shift) : null, area_id: n(this.f.area_id),
             substitute_for_id: n(this.f.substitute_for_id),
             checks: this.f.checks.map(c => ({
                 id: c.id || null, check_time: n(c.check_time), machine_id: n(c.machine_id), customer: n(c.customer), dimension: n(c.dimension),
@@ -1489,7 +1495,7 @@ Alpine.data('packingForm', (cfg) => ({
         const p = cfg.payload;
         this.f = this.withDraft({
             form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
-            shift: p?.shift || guessShift(),
+            shift: p?.shift || '',
             packing_area: p?.packing_area || cfg.defaults?.packing_area || '',
             substitute_for_id: p?.substitute_for_id || '',
             checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
@@ -1543,7 +1549,8 @@ Alpine.data('packingForm', (cfg) => ({
     hasPipe(c) { return !!this.cfg.visualPipeId && c.compliance_ids.map(String).includes(String(this.cfg.visualPipeId)); },
     summary(c) {
         const mp = c.manpower.map(m => (m || '').trim()).filter(Boolean);
-        return [c.check_time, c.order_no ? 'PRO ' + c.order_no : 'PRO belum diisi', mp.join(', ')].filter(Boolean).join(' · ');
+        const ref = this.isRepair() ? (c.ncr_no ? 'NCR ' + c.ncr_no : (c.order_no ? 'PRO ' + c.order_no : 'NCR belum diisi')) : (c.order_no ? 'PRO ' + c.order_no : 'PRO belum diisi');
+        return [c.check_time, ref, mp.join(', ')].filter(Boolean).join(' · ');
     },
     /*
      * Cek isian di HP dulu (sama dengan aturan server) supaya karu langsung tahu yang kurang, tanpa menunggu server.
@@ -1553,12 +1560,14 @@ Alpine.data('packingForm', (cfg) => ({
         const e = {}, repair = this.isRepair(), f = this.f;
         const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
         const blank = (v) => String(v ?? '').trim() === '';
+        if (!f.shift) put('shift', 'Pilih shift.');
         if (!f.packing_area) put('packing_area', `Pilih area ${repair ? 'repair' : 'packing'} (Eksisting / Ekspansi).`);
         f.checks.forEach((c, i) => {
             const k = (field) => `checks.${i}.${field}`;
-            put(k('check_time'), blank(c.check_time) ? 'Jam cek wajib diisi.' : this.shiftTimeError(Number(f.shift), c.check_time));
+            if (blank(c.check_time)) put(k('check_time'), 'Jam cek wajib diisi.');
             if (!c.manpower.some(m => !blank(m))) put(k('manpower'), 'Nama MP wajib diisi.');
-            put(k('order_no'), blank(c.order_no) ? 'No. PRO wajib diisi.' : (/^\d+$/.test(String(c.order_no).trim()) ? null : 'No. PRO hanya boleh berisi angka.'));
+            put(k('order_no'), blank(c.order_no) ? (repair ? null : 'No. PRO wajib diisi.') : (/^\d+$/.test(String(c.order_no).trim()) ? null : 'No. PRO hanya boleh berisi angka.'));
+            if (repair && blank(c.ncr_no)) put(k('ncr_no'), 'No. NCR wajib diisi.');
             if (repair && !blank(c.ncr_no) && !/^[A-Za-z0-9\/.\-]+$/.test(String(c.ncr_no).trim())) put(k('ncr_no'), 'No. NCR hanya boleh berisi huruf, angka, dan tanda - / .');
             if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
             if (blank(c.dimension)) put(k('dimension'), 'Size wajib diisi.');
@@ -1602,7 +1611,7 @@ Alpine.data('packingForm', (cfg) => ({
         const errors = this.clientErrors();
         if (Object.keys(errors).length) { this.showErrors(errors); return; }
         this.submit({
-            form_date: this.f.form_date, shift: Number(this.f.shift), packing_area: n(this.f.packing_area),
+            form_date: this.f.form_date, shift: this.f.shift ? Number(this.f.shift) : null, packing_area: n(this.f.packing_area),
             substitute_for_id: n(this.f.substitute_for_id),
             checks: this.f.checks.map(c => ({
                 id: c.id || null, check_time: n(c.check_time),

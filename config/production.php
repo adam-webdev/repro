@@ -283,10 +283,19 @@ return [
         'whatsapp_display' => env('ADMIN_CONTACT_WHATSAPP_DISPLAY', '+62 851-5653-2626'),
     ],
 
-    // Jadwal shift karu: 2 shift sehari, 6 karu per shift. Shift 2 melewati tengah malam (tanggal = tanggal mulai shift).
+    // Batas isian form karu: tanggal paling lama N hari ke belakang (form lama yang diedit tanpa ganti tanggal tetap boleh),
+    // dan total hasil (OK + Reject + NC) Form Rekapan maksimal sekian persen dari qty planning.
+    'karu_backdate_days' => 31,
+    'max_result_vs_plan_percent' => 150,
+
+    // Warna kotak DT (downtime, menit per form) di daftar Form Rekapan: hijau 0–10, kuning di atas 10 sampai di bawah 20, merah 20 ke atas.
+    'dt_levels' => ['good_max' => 10, 'crit_min' => 20],
+
+    // Shift form karu: cukup nomor shift (tanpa jam). Shift yang lewat tengah malam tetap memakai tanggal shift dimulai.
     'karu_shifts' => [
-        1 => ['start' => '07:00', 'end' => '18:00'],
-        2 => ['start' => '18:00', 'end' => '07:00'],
+        1 => 'Shift 1',
+        2 => 'Shift 2',
+        3 => 'Shift 3',
     ],
 
     // Data awal Karu (seed)

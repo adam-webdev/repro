@@ -5,6 +5,8 @@ namespace App\Models;
 use App\Models\Concerns\HasSubstitute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
 
 /** Form Rekapan (dulu Form Produksi) yang diisi Karu: satu form = satu tanggal+shift, banyak PRO / mesin, termasuk planning. */
 class ProductionForm extends Model
@@ -45,6 +47,31 @@ class ProductionForm extends Model
         return $this->belongsTo(User::class, 'updated_by')->withTrashed();
     }
 
+    /** Kolom DT berwarna & filter DT: label dari level hijau / kuning / merah. */
+    public const DT_LEVELS = ['good' => 'Hijau', 'warn' => 'Kuning', 'crit' => 'Merah'];
+
+    /** Level warna DT (menit): good = hijau, warn = kuning, crit = merah (batas di config production.dt_levels). */
+    public static function dtLevel(int $minutes): string
+    {
+        $levels = config('production.dt_levels');
+
+        return match (true) {
+            $minutes <= $levels['good_max'] => 'good',
+            $minutes < $levels['crit_min'] => 'warn',
+            default => 'crit',
+        };
+    }
+
+    /** Subquery total menit DT (bukan set up / bongkar) satu form, untuk filter & ringkasan per area. */
+    public static function dtMinutesQuery(): Builder
+    {
+        return DB::table('production_form_problems as p')
+            ->join('production_form_items as i', 'i.id', '=', 'p.production_form_item_id')
+            ->whereColumn('i.production_form_id', 'production_forms.id')
+            ->where('p.kind', 'dt')
+            ->selectRaw('COALESCE(SUM(p.minutes), 0)');
+    }
+
     public function auditType(): string
     {
         return 'production_form';
@@ -78,8 +105,9 @@ class ProductionForm extends Model
                 $p.'act output' => $it->act_output !== null ? (float) $it->act_output : null,
                 $p.'OK' => $it->ok_qty,
                 $p.'reject' => $it->second_grade_qty,
-                $p.'alasan reject' => $it->reject_reason,
+                $p.'keterangan reject' => $it->reject_reason,
                 $p.'NC' => $it->nc_qty,
+                $p.'keterangan NC' => $it->nc_reason,
                 $p.'keterangan' => $it->note,
                 $p.'foto' => $it->attachments->count(),
             ];

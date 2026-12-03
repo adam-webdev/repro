@@ -36,7 +36,7 @@ Route::middleware(['auth', 'role'])->group(function () {
     Route::put('/profile/password', [ProfileController::class, 'password'])->name('profile.password');
     Route::get('/employees/{employee}/card', [EmployeeController::class, 'card'])->name('employees.card')->withTrashed();
 
-    // Admin Produksi: import, export, tabel data
+    // Supervisor: import, export, tabel data
     Route::middleware('role:produksi')->group(function () {
         Route::get('/imports', [ImportController::class, 'index'])->name('imports.index');
         Route::get('/imports/template', [ImportController::class, 'template'])->name('imports.template');
@@ -45,6 +45,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/imports/{import}', [ImportController::class, 'show'])->name('imports.show');
         Route::post('/imports/{import}/commit', [ImportController::class, 'commit'])->name('imports.commit');
         Route::post('/imports/{import}/cancel', [ImportController::class, 'cancel'])->name('imports.cancel');
+        Route::post('/imports/{import}/rollback', [ImportController::class, 'rollback'])->name('imports.rollback');
 
         Route::get('/reports', [ReportController::class, 'index'])->name('reports.index');
         Route::get('/reports/export', [ReportController::class, 'export'])->name('reports.export');
@@ -53,13 +54,13 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/customers/{customer}', [CustomerController::class, 'show'])->name('customers.show');
     });
 
-    // Monitoring Karu (pindahan dari dashboard): Admin Produksi & Admin Master; Karu ikut melihat (tanpa export)
+    // Monitoring Karu (pindahan dari dashboard): Supervisor & Admin Master; Karu ikut melihat (tanpa export)
     Route::middleware('role:karu,produksi')->group(function () {
         Route::get('/forms/monitoring', [DashboardController::class, 'karu'])->name('forms.monitoring');
         Route::get('/forms/monitoring/data', [DashboardController::class, 'karuData'])->name('forms.monitoring.data');
     });
 
-    // Export form karu: hanya Admin Produksi & Admin Master (Karu tidak bisa export)
+    // Export form karu: hanya Supervisor & Admin Master (Karu tidak bisa export)
     Route::middleware('role:produksi')->group(function () {
         Route::get('/forms/produksi/export', [ProductionFormController::class, 'export'])->name('forms.production.export');
         Route::get('/forms/evaluasi/hari/{date}/{area}/export', [EvaluationFormController::class, 'areaExport'])->name('forms.evaluation.area-export');
@@ -68,9 +69,11 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/packing/form/{form}/export', [PackingFormController::class, 'export'])->name('forms.packing.export')->withTrashed();
     });
 
-    // Form Karu: Karu mengisi; Admin Produksi melihat
+    // Form Karu: Karu mengisi; Supervisor melihat
     Route::middleware('role:karu,produksi')->group(function () {
         Route::get('/forms/produksi', [ProductionFormController::class, 'index'])->name('forms.production.index');
+        Route::get('/forms/produksi/hari/{date}', [ProductionFormController::class, 'day'])->name('forms.production.day');
+        Route::get('/forms/produksi/hari/{date}/{area}', [ProductionFormController::class, 'area'])->name('forms.production.area');
         Route::get('/forms/evaluasi', [EvaluationFormController::class, 'index'])->name('forms.evaluation.index');
         Route::get('/forms/evaluasi/hari/{date}', [EvaluationFormController::class, 'day'])->name('forms.evaluation.day');
         Route::get('/forms/evaluasi/hari/{date}/{area}', [EvaluationFormController::class, 'area'])->name('forms.evaluation.area');

@@ -6,6 +6,7 @@ use App\Models\ActivityLog;
 use App\Models\Area;
 use App\Models\Machine;
 use App\Models\ProductionReport;
+use App\Services\Export\SafeRow;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use OpenSpout\Common\Entity\Row;
@@ -71,7 +72,7 @@ class ReportController extends Controller
             $q->with(['machine:id,code', 'area:id,name', 'customer:id,name', 'material:id,code', 'creator:id,name', 'updater:id,name'])
                 ->orderBy('production_date')->orderBy('shift')->orderBy('machine_id')->orderBy('id')
                 ->lazy(1000)->each(function ($r) use ($writer) {
-                    $writer->addRow(Row::fromValues([
+                    $writer->addRow(SafeRow::fromValues([
                         $r->production_date->format('Y-m-d'), $r->shift, $r->machine?->code, $r->area?->name, $r->building,
                         $r->order_no, $r->customer?->name, $r->material?->code,
                         substr((string) $r->start_time, 0, 5), substr((string) $r->end_time, 0, 5),

@@ -23,7 +23,7 @@
             <label class="label">Shift</label>
             <select class="input w-[110px]" x-model="f.shift" @change="load()">
                 <option value="">Semua</option>
-                @foreach (config('production.karu_shifts') as $s => $time)<option value="{{ $s }}">Shift {{ $s }} ({{ $time['start'] }}–{{ $time['end'] }})</option>@endforeach
+                @foreach (config('production.karu_shifts') as $s => $label)<option value="{{ $s }}">{{ $label }}</option>@endforeach
             </select>
         </div>
         <button class="btn" @click="reset()" x-show="isFiltered()" x-cloak>Reset</button>
