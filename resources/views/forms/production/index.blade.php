@@ -42,11 +42,6 @@
                                 <span class="block text-[14.5px] font-semibold">{{ $date->translatedFormat('l, d F Y') }}</span>
                                 <span class="block text-[12.5px]" style="color:var(--muted)">{{ $day->forms }} form · {{ $day->areas }} area · {{ $day->karus }} karu · DT {{ $n($day->dt) }} mnt</span>
                             </span>
-                            <span class="flex flex-wrap gap-1.5">
-                                @foreach (\App\Models\ProductionForm::DT_LEVELS as $level => $label)
-                                    <span class="dt-box dt-{{ $level }} !min-w-0 !h-[22px] !text-[11.5px]" title="Form dengan DT {{ strtolower($label) }}">{{ $label }} {{ (int) $day->{$level} }}</span>
-                                @endforeach
-                            </span>
                             <x-icon name="chevron-right" :size="18" style="color:var(--muted)" />
                         </a>
                     </li>
@@ -55,7 +50,6 @@
         @endif
     </div>
 
-    @include('forms.production._dt_legend')
 
     {{ $days->links() }}
 </div>

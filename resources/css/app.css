@@ -131,15 +131,16 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     .chip-crit { color: var(--ink); }
     .chip-muted { background: var(--surface-2); border-color: transparent; }
 
-    /* kotak DT (menit downtime): latar tipis + titik status, warna hijau / kuning / merah sesuai config production.dt_levels */
-    .dt-box { --dt: var(--muted); display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 64px; height: 24px; padding: 0 8px;
-        border-radius: 6px; font-size: 12px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
-        color: var(--ink-2); background: color-mix(in srgb, var(--dt) 9%, var(--surface));
-        border: 1px solid color-mix(in srgb, var(--dt) 22%, var(--border)); }
-    .dt-box::before { content: ''; width: 6px; height: 6px; border-radius: 999px; flex: none; background: var(--dt); }
-    .dt-good { --dt: var(--st-good); }
-    .dt-warn { --dt: var(--st-warn); }
-    .dt-crit { --dt: var(--st-crit); color: var(--ink); }
+    /* kotak DT (menit downtime): hijau / kuning / merah sesuai config production.dt_levels; latar jelas, tulisan versi gelap warnanya */
+    .dt-box { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; height: 24px; padding: 0 8px;
+        border-radius: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
+        color: var(--dt-fg, var(--ink)); background: var(--dt-bg, var(--surface-2)); border: 1px solid var(--dt-bd, var(--border)); }
+    .dt-good { --dt-bg: #b5da8a; --dt-bd: #7fb24a; --dt-fg: #2c4d10; }
+    .dt-warn { --dt-bg: #f6d36a; --dt-bd: #d8ad2c; --dt-fg: #5e4300; }
+    .dt-crit { --dt-bg: #f2a08a; --dt-bd: #d2664a; --dt-fg: #6e1d0c; }
+    [data-theme="dark"] .dt-good { --dt-bg: #3b5a1f; --dt-bd: #5f8a32; --dt-fg: #d4efb2; }
+    [data-theme="dark"] .dt-warn { --dt-bg: #6b5210; --dt-bd: #a07e1c; --dt-fg: #fbe5a0; }
+    [data-theme="dark"] .dt-crit { --dt-bg: #6e2a1b; --dt-bd: #a5472f; --dt-fg: #fcc9bb; }
 
     /* pesan: kartu netral + ikon status */
     .alert { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-radius: 10px; font-size: 13.5px;

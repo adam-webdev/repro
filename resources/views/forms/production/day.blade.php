@@ -24,11 +24,6 @@
                     @if ($card['forms'])
                         <span class="chip chip-ok">{{ $card['forms'] }} form · {{ $card['karus'] }} karu</span>
                         <span class="text-[12.5px]" style="color:var(--ink-2)">Shift {{ implode(', ', $card['shifts']) }} · DT {{ $n($card['dt']) }} mnt</span>
-                        <span class="flex flex-wrap justify-center gap-1.5">
-                            @foreach (\App\Models\ProductionForm::DT_LEVELS as $level => $label)
-                                <span class="dt-box dt-{{ $level }} !min-w-0 !h-[22px] !text-[11.5px]" title="Form dengan DT {{ strtolower($label) }}">{{ $label }} {{ $card['levels'][$level] }}</span>
-                            @endforeach
-                        </span>
                     @else
                         <span class="chip chip-muted">Belum ada form</span>
                     @endif
@@ -44,6 +39,5 @@
         @endforeach
     </div>
 
-    @include('forms.production._dt_legend')
 </div>
 </x-layouts.app>

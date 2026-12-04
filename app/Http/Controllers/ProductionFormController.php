@@ -39,15 +39,11 @@ class ProductionFormController extends Controller
     {
         $user = $request->user();
         [$query, $from, $to] = $this->filtered($request);
-        $levels = config('production.dt_levels');
 
         $forms = $query->select(['production_forms.id', 'production_forms.form_date', 'production_forms.area_id', 'production_forms.user_id'])
             ->addSelect(['dt_minutes' => ProductionForm::dtMinutesQuery()]);
         $days = DB::query()->fromSub($forms, 'x')
-            ->selectRaw('form_date, COUNT(*) forms, COUNT(DISTINCT COALESCE(area_id, 0)) areas, COUNT(DISTINCT user_id) karus, SUM(dt_minutes) dt,
-                SUM(CASE WHEN dt_minutes <= ? THEN 1 ELSE 0 END) good,
-                SUM(CASE WHEN dt_minutes > ? AND dt_minutes < ? THEN 1 ELSE 0 END) warn,
-                SUM(CASE WHEN dt_minutes >= ? THEN 1 ELSE 0 END) crit', [$levels['good_max'], $levels['good_max'], $levels['crit_min'], $levels['crit_min']])
+            ->selectRaw('form_date, COUNT(*) forms, COUNT(DISTINCT COALESCE(area_id, 0)) areas, COUNT(DISTINCT user_id) karus, SUM(dt_minutes) dt')
             ->groupBy('form_date')->orderByDesc('form_date')
             ->paginate(31)->withQueryString();
 
@@ -241,9 +237,9 @@ class ProductionFormController extends Controller
     }
 
     /**
-     * Kartu per area pada satu tanggal (seperti Form Daily Supervisor): jumlah form, karu, shift & sebaran warna DT.
+     * Kartu per area pada satu tanggal (seperti Form Daily Supervisor): jumlah form, karu, shift & total DT.
      *
-     * @return Collection<int, array{key: string, name: string, forms: int, karus: int, shifts: array<int, int>, dt: int, levels: array<string, int>}>
+     * @return Collection<int, array{key: string, name: string, forms: int, karus: int, shifts: array<int, int>, dt: int}>
      */
     private function areaCards(Request $request, string $date): Collection
     {
@@ -262,8 +258,6 @@ class ProductionFormController extends Controller
                 'karus' => $forms->pluck('user_id')->unique()->count(),
                 'shifts' => $forms->pluck('shift')->unique()->sort()->values()->all(),
                 'dt' => (int) $forms->sum('dt_minutes'),
-                'levels' => collect(ProductionForm::DT_LEVELS)
-                    ->map(fn ($label, $level) => $forms->filter(fn ($f) => ProductionForm::dtLevel((int) $f->dt_minutes) === $level)->count())->all(),
             ];
         };
 

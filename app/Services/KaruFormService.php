@@ -160,7 +160,7 @@ class KaruFormService
                     'ok_qty' => $it['ok_qty'] ?? null, 'second_grade_qty' => $it['second_grade_qty'] ?? null, 'nc_qty' => $it['nc_qty'] ?? null,
                     'reject_reason' => ($it['second_grade_qty'] ?? 0) > 0 ? ($it['reject_reason'] ?? null) : null,
                     'nc_reason' => ($it['nc_qty'] ?? 0) > 0 ? ($it['nc_reason'] ?? null) : null,
-                    'note' => $it['note'], 'sort' => $i,
+                    'note' => $it['note'] ?? null, 'sort' => $i,
                 ]);
                 foreach ($it['problems'] ?? [] as $p) {
                     $item->problems()->create([

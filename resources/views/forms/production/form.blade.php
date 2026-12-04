@@ -19,7 +19,7 @@
 
     <div class="alert alert-info text-[13px]">
         <x-icon name="info" :size="16" />
-        <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b> dan foto (opsional); bila Reject diisi, <b>keterangan reject</b> wajib, bila Hasil NC diisi, <b>keterangan NC</b> wajib. <b>Keterangan</b> selalu wajib.
+        <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b> dan foto (opsional); bila Reject diisi, <b>keterangan reject</b> wajib, bila Hasil NC diisi, <b>keterangan NC</b> wajib. <b>Keterangan</b> (penjelasan &amp; penyelesaian reject / NC) selalu wajib.
             Total hasil (OK + Reject + NC) maksimal <b>{{ config('production.max_result_vs_plan_percent') }}% qty planning</b>; tanggal paling lama <b>{{ config('production.karu_backdate_days') }} hari ke belakang</b>.
             <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
     </div>
@@ -131,29 +131,47 @@
                 <div class="space-y-3">
                     <div class="text-[12px] font-semibold uppercase tracking-wider" style="color:var(--muted)">Pencapaian produksi</div>
                     <div class="grid grid-cols-2 gap-3">
-                        @foreach ([['std_output', 'Std output (pcs/jam) *', 'decimal'], ['act_output', 'Act output (pcs/jam) *', 'decimal'], ['ok_qty', 'Hasil OK (pcs) *', 'numeric'], ['second_grade_qty', 'Reject (pcs)', 'numeric'], ['nc_qty', 'Hasil NC (pcs)', 'numeric']] as [$k, $l, $mode])
-                            <label class="block">
-                                <span class="label">{{ $l }}</span>
-                                <input type="number" inputmode="{{ $mode }}" min="0" step="any" class="input" x-model="it.{{ $k }}" :class="err(`items.${i}.{{ $k }}`) && 'is-invalid'" :data-error="err(`items.${i}.{{ $k }}`) ? 1 : null"
-                                       @if (in_array($k, ['second_grade_qty', 'nc_qty'])) placeholder="Opsional" @endif>
-                                <span class="field-err" x-text="err(`items.${i}.{{ $k }}`)"></span>
-                            </label>
-                        @endforeach
-                        <label class="block" x-show="hasReject(it)" x-cloak>
-                            <span class="label">Keterangan reject *</span>
-                            <input class="input" x-model="it.reject_reason" maxlength="255" placeholder="mis. Burry, panjang kurang"
+                        <label class="block">
+                            <span class="label">Std output (pcs/jam) *</span>
+                            <input type="number" inputmode="decimal" min="0" step="any" class="input" x-model="it.std_output" :class="err(`items.${i}.std_output`) && 'is-invalid'" :data-error="err(`items.${i}.std_output`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.std_output`)"></span>
+                        </label>
+                        <label class="block">
+                            <span class="label">Act output (pcs/jam) *</span>
+                            <input type="number" inputmode="decimal" min="0" step="any" class="input" x-model="it.act_output" :class="err(`items.${i}.act_output`) && 'is-invalid'" :data-error="err(`items.${i}.act_output`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.act_output`)"></span>
+                        </label>
+                        <label class="block col-span-2">
+                            <span class="label">Hasil OK (pcs) *</span>
+                            <input type="number" inputmode="numeric" min="0" step="any" class="input" x-model="it.ok_qty" :class="err(`items.${i}.ok_qty`) && 'is-invalid'" :data-error="err(`items.${i}.ok_qty`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.ok_qty`)"></span>
+                        </label>
+                        {{-- Reject & NC sebaris dengan keterangannya --}}
+                        <label class="block">
+                            <span class="label">Reject (pcs)</span>
+                            <input type="number" inputmode="numeric" min="0" step="any" class="input" x-model="it.second_grade_qty" :class="err(`items.${i}.second_grade_qty`) && 'is-invalid'" :data-error="err(`items.${i}.second_grade_qty`) ? 1 : null" placeholder="Opsional">
+                            <span class="field-err" x-text="err(`items.${i}.second_grade_qty`)"></span>
+                        </label>
+                        <label class="block">
+                            <span class="label">Keterangan reject <span x-show="hasReject(it)">*</span></span>
+                            <input class="input" x-model="it.reject_reason" maxlength="255" :disabled="!hasReject(it)" :placeholder="hasReject(it) ? 'mis. Burry, panjang kurang' : 'Isi jumlah dulu'"
                                    :class="err(`items.${i}.reject_reason`) && 'is-invalid'" :data-error="err(`items.${i}.reject_reason`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.reject_reason`)"></span>
                         </label>
-                        <label class="block" x-show="hasNc(it)" x-cloak>
-                            <span class="label">Keterangan NC *</span>
-                            <input class="input" x-model="it.nc_reason" maxlength="255" placeholder="mis. Diameter tidak sesuai"
+                        <label class="block">
+                            <span class="label">Hasil NC (pcs)</span>
+                            <input type="number" inputmode="numeric" min="0" step="any" class="input" x-model="it.nc_qty" :class="err(`items.${i}.nc_qty`) && 'is-invalid'" :data-error="err(`items.${i}.nc_qty`) ? 1 : null" placeholder="Opsional">
+                            <span class="field-err" x-text="err(`items.${i}.nc_qty`)"></span>
+                        </label>
+                        <label class="block">
+                            <span class="label">Keterangan NC <span x-show="hasNc(it)">*</span></span>
+                            <input class="input" x-model="it.nc_reason" maxlength="255" :disabled="!hasNc(it)" :placeholder="hasNc(it) ? 'mis. Diameter tidak sesuai' : 'Isi jumlah dulu'"
                                    :class="err(`items.${i}.nc_reason`) && 'is-invalid'" :data-error="err(`items.${i}.nc_reason`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.nc_reason`)"></span>
                         </label>
                         <label class="block col-span-2">
                             <span class="label">Keterangan *</span>
-                            <input class="input" x-model="it.note" maxlength="255" placeholder="mis. Produksi lancar"
+                            <input class="input" x-model="it.note" maxlength="255" placeholder="Penjelasan &amp; penyelesaian reject / NC, mis. Burry → mata pisau diganti"
                                    :class="err(`items.${i}.note`) && 'is-invalid'" :data-error="err(`items.${i}.note`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.note`)"></span>
                         </label>

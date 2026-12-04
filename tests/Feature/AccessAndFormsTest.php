@@ -226,14 +226,14 @@ class AccessAndFormsTest extends TestCase
         // 1. daftar tanggal: ringkasan per tanggal
         $this->actingAs($supervisor)->get('/forms/produksi')->assertOk()
             ->assertSee(route('forms.production.day', $date))
-            ->assertSeeInOrder(['3 form · 2 area · 1 karu · DT 45 mnt', 'Hijau 1', 'Kuning 1', 'Merah 1'])
+            ->assertSee('3 form · 2 area · 1 karu · DT 45 mnt')->assertDontSee('Hijau 1')
             ->assertDontSee('CUTL-501 · 400010');
         $this->actingAs($supervisor)->get('/forms/produksi?dt=crit')->assertOk()
             ->assertSee(route('forms.production.day', ['date' => $date, 'dt' => 'crit']))->assertDontSee(route('forms.production.day', now()->subDays(2)->toDateString()));
 
         // 2. kartu area pada tanggal itu
         $this->actingAs($supervisor)->get(route('forms.production.day', $date))->assertOk()
-            ->assertSeeInOrder(['Area 01', '2 form · 1 karu', 'DT 25 mnt', 'Hijau 1', 'Kuning 1', 'Merah 0', 'Area 02', '1 form · 1 karu', 'DT 20 mnt'])
+            ->assertSeeInOrder(['Area 01', '2 form · 1 karu', 'DT 25 mnt', 'Area 02', '1 form · 1 karu', 'DT 20 mnt'])->assertDontSee('Hijau 1')
             ->assertSee(route('forms.production.area', [$date, $a1->id]));
 
         // 3. data form di area itu, kotak DT berwarna; filter DT ikut berlaku
