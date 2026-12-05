@@ -261,7 +261,7 @@ return [
             'Pengecekan visual pipa', // wajib disertai foto / link gambar (lihat FormOption::VISUAL_PIPE)
         ],
         'visual' => ['OK', 'NG', 'Perlu tindak lanjut'],
-        'jig' => ['JIG In', 'JIG Out', 'JIG Panjang', 'JIG Go/Nogo'],
+        'jig' => ['JIG In', 'JIG Out', 'JIG Panjang', 'JIG Go/Nogo', 'Tanpa JIG'],
         // Form Packing / Repair (PDR/PP/14)
         'packaging' => ['Steelbox', 'Kardus', 'Polybox', 'Karung', 'Hexa'], // + "Lain-lain" (isi manual)
         'packing_type' => ['Item cek 100%', 'Packing Offline', 'Packing Inline'],
@@ -283,13 +283,15 @@ return [
         'whatsapp_display' => env('ADMIN_CONTACT_WHATSAPP_DISPLAY', '+62 851-5653-2626'),
     ],
 
-    // Batas isian form karu: tanggal paling lama N hari ke belakang (form lama yang diedit tanpa ganti tanggal tetap boleh),
-    // dan total hasil (OK + Reject + NC) Form Rekapan maksimal sekian persen dari qty planning.
+    // Batas isian form karu: tanggal paling lama N hari ke belakang (form lama yang diedit tanpa ganti tanggal tetap boleh).
+    // Hasil OK Form Rekapan sengaja tidak dibatasi qty planning (boleh kurang / lebih dari schedule).
     'karu_backdate_days' => 31,
-    'max_result_vs_plan_percent' => 150,
 
     // Warna kotak DT (downtime, menit per form) di daftar Form Rekapan: hijau 0–10, kuning di atas 10 sampai di bawah 20, merah 20 ke atas.
     'dt_levels' => ['good_max' => 10, 'crit_min' => 20],
+
+    // Warna cutting time % (menit cutting / waktu kerja) di Form Rekapan: hijau 100% ke atas, kuning 80 sampai di bawah 100, merah di bawah 80.
+    'cutting_levels' => ['good_min' => 100, 'warn_min' => 80],
 
     // Shift form karu: cukup nomor shift (tanpa jam). Shift yang lewat tengah malam tetap memakai tanggal shift dimulai.
     'karu_shifts' => [

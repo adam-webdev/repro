@@ -13,8 +13,8 @@
 @endphp
 <div class="max-w-[1500px] mx-auto space-y-4">
     <div class="card card-pad">
-        <div class="flex flex-wrap items-start gap-3">
-            <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-3">
+            <div class="min-w-0">
                 <div class="text-[12px]" style="color:var(--muted)">Form Daily Supervisor · PDR/PP/13</div>
                 <div class="text-[18px] font-semibold mt-0.5">{{ $areaName }} · {{ $date->translatedFormat('l, d F Y') }}</div>
                 <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">
@@ -22,7 +22,8 @@
                     {{ $forms->map(fn ($f) => $f->user ? $f->karuLabel() : null)->filter()->unique()->join(', ') ?: 'belum ada karu' }}
                 </div>
             </div>
-            <div class="flex flex-wrap gap-2">
+            @include('forms.evaluation._time_boxes')
+            <div class="flex flex-wrap gap-2 xl:ml-auto">
                 <a href="{{ route('forms.evaluation.day', $date->toDateString()) }}" class="btn"><x-icon name="arrow-left" :size="16" />Pilih area</a>
                 @if ($checks->isNotEmpty() && $user->hasRole('produksi'))
                     <a href="{{ route('forms.evaluation.area-export', [$date->toDateString(), $areaKey]) }}" class="btn"><x-icon name="download" :size="16" />Export Excel</a>
@@ -80,6 +81,7 @@
                                 <td>
                                     <div class="font-medium">{{ $c->form->user?->name ?? '–' }}</div>
                                     @if ($sub = $c->form->substituteLabel())<span class="chip chip-warn !text-[11px] mt-0.5">{{ $sub }}</span>@endif
+                                    @if ($c->form->operator_name)<div class="text-[11.5px]" style="color:var(--ink-2)">Operator: {{ $c->form->operator_name }}</div>@endif
                                     <div class="text-[11.5px]" style="color:var(--muted)">Shift {{ $c->form->shift }}</div>
                                 </td>
                                 <td class="font-semibold whitespace-nowrap">{{ $c->machine?->code ?? '–' }}</td>

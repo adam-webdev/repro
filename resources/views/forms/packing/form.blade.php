@@ -33,7 +33,7 @@
             @else
                 Tinggi IB boleh dikosongkan (tercetak "-"). Kondisi packaging NG ditandai merah.
             @endif
-            Foto opsional, kecuali <b>Pengecekan visual pipa</b> dicentang (wajib foto atau link gambar).
+            <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional.
         </span>
     </div>
 

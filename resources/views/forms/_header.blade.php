@@ -27,16 +27,17 @@
             <input type="date" class="input" x-model="f.form_date" max="{{ now()->toDateString() }}" min="{{ $oldDate && $oldDate < $minDate ? $oldDate : $minDate }}" :class="err('form_date') && 'is-invalid'" :data-error="err('form_date') ? 1 : null">
             <span class="field-err" x-text="err('form_date')"></span>
         </label>
-        <div>
+        <label class="block">
             <span class="label">Shift *</span>
-            <div class="seg-lg" :class="err('shift') && 'is-invalid'" :data-error="err('shift') ? 1 : null">
+            <select class="input w-full" x-model="f.shift" :class="err('shift') && 'is-invalid'" :data-error="err('shift') ? 1 : null">
+                <option value="">Pilih shift</option>
                 @foreach (config('production.karu_shifts') as $s => $label)
-                    <button type="button" :class="Number(f.shift) === {{ $s }} && 'on'" @click="f.shift = {{ $s }}">{{ $label }}</button>
+                    <option value="{{ $s }}">{{ $label }}</option>
                 @endforeach
-            </div>
+            </select>
             <span class="field-err" x-text="err('shift')"></span>
-        </div>
-        @isset($packingAreas)
+        </label>
+        @if (isset($packingAreas))
             {{-- Form Packing / Repair: area packing Eksisting / Ekspansi (bukan area mesin) --}}
             <div>
                 <span class="label">{{ $packingAreaLabel ?? 'Area packing' }} *</span>
@@ -47,7 +48,7 @@
                 </div>
                 <span class="field-err" x-text="err('packing_area')"></span>
             </div>
-        @else
+        @elseif (empty($noArea)) {{-- $noArea: laporan tanpa area (mis. Laporan Sortir / Rework / Repair) --}}
             <label class="block">
                 <span class="label">Area{{ $ctx['substituteAccount'] ? ' *' : '' }}</span>
                 <select class="input" x-model="f.area_id" :class="err('area_id') && 'is-invalid'" :data-error="err('area_id') ? 1 : null">
@@ -56,17 +57,13 @@
                 </select>
                 <span class="field-err" x-text="err('area_id')"></span>
             </label>
-        @endisset
+        @endif
     </div>
     <label class="block">
-        <span class="label">Menggantikan karu (opsional)</span>
-        <select class="input w-full" x-model="f.substitute_for_id" :class="err('substitute_for_id') && 'is-invalid'">
-            <option value="">– Tidak menggantikan siapa pun –</option>
-            @foreach (\App\Models\User::replaceableKarus($owner->id) as $k)
-                <option value="{{ $k->id }}">{{ $k->name }}{{ $k->area_id ? ' · '.($areas->firstWhere('id', $k->area_id)?->name) : '' }}</option>
-            @endforeach
-        </select>
-        <span class="field-err" x-text="err('substitute_for_id')"></span>
+        <span class="label">Nama operator *</span>
+        <input class="input w-full" x-model="f.operator_name" maxlength="100" autocomplete="off" placeholder="Tulis nama operator"
+               :class="err('operator_name') && 'is-invalid'" :data-error="err('operator_name') ? 1 : null">
+        <span class="field-err" x-text="err('operator_name')"></span>
     </label>
-    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin; isi <b>Menggantikan karu</b> bila Anda menggantikan karu yang tidak masuk.</p>
+    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin; <b>Nama operator</b> wajib diisi.</p>
 </div>

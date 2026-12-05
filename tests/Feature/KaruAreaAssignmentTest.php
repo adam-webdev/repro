@@ -41,7 +41,7 @@ class KaruAreaAssignmentTest extends TestCase
     private function evaluation(array $header): array
     {
         return $header + [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [[
                 'check_time' => '10:00', 'machine_id' => $this->machine->id, 'customer' => 'RINNAI INDONESIA', 'dimension' => 'Ø10 × 1,3 × 862',
                 'd1' => 10, 'd2' => 10, 'd3' => 10, 'd4' => 10, 'thickness_mm' => 1.3, 'ib_height_mm' => 0.2, 'p1' => 862, 'p2' => 862, 'p3' => 862,
@@ -60,7 +60,7 @@ class KaruAreaAssignmentTest extends TestCase
         $this->actingAs($karu)->get("/forms/evaluasi/hari/{$date}")->assertOk()
             ->assertSee(route('forms.evaluation.create', ['date' => $date, 'area_id' => $this->area1->id]))
             ->assertSee(route('forms.evaluation.create', ['date' => $date, 'area_id' => $this->area2->id]));
-        $this->actingAs($karu)->get('/forms/produksi/create')->assertOk()->assertSee('Menggantikan karu (opsional)');
+        $this->actingAs($karu)->get('/forms/produksi/create')->assertOk()->assertSee('Nama operator *')->assertDontSee('Menggantikan karu (opsional)');
 
         // tidak boleh menggantikan diri sendiri
         $this->actingAs($karu)->postJson('/forms/evaluasi', $this->evaluation(['area_id' => $this->area2->id, 'substitute_for_id' => $karu->id]))
@@ -78,7 +78,7 @@ class KaruAreaAssignmentTest extends TestCase
     {
         $fixed = $this->user('ka044', ['name' => 'Kurniawan', 'area_id' => $this->area1->id]);
         $substitute = $this->user('budi', ['name' => 'Budi', 'is_substitute' => true]);
-        $this->actingAs($substitute)->get('/forms/evaluasi/create')->assertOk()->assertSee('Menggantikan karu (opsional)');
+        $this->actingAs($substitute)->get('/forms/evaluasi/create')->assertOk()->assertSee('Nama operator *');
 
         $this->actingAs($substitute)->postJson('/forms/evaluasi', $this->evaluation([]))
             ->assertStatus(422)->assertJsonValidationErrors('area_id');

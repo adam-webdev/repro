@@ -5,6 +5,36 @@
 <div class="max-w-4xl mx-auto space-y-4">
     @include('forms._show_header', ['kind' => 'Form Rekapan', 'editRoute' => 'forms.production.edit', 'deleteRoute' => 'forms.production.destroy'])
 
+    {{-- Ringkasan semua PRO: cutting time % = menit cutting / waktu kerja, NG rate % = reject / total cutting (OK + reject + NC) --}}
+    @php
+        $ct = $form->cuttingTimePercent();
+        $ng = $form->ngRatePercent();
+        $pct = fn (?float $v) => $v === null ? '–' : number_format($v, 1, ',', '.').'%';
+        $items = $form->items;
+    @endphp
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="card card-pad flex items-center gap-4">
+            <span class="grid place-items-center w-11 h-11 rounded-xl shrink-0" style="background:var(--surface-2)"><x-icon name="clock" :size="22" /></span>
+            <div class="min-w-0 flex-1">
+                <div class="text-[12.5px]" style="color:var(--ink-2)">Cutting time</div>
+                <div class="text-[12px]" style="color:var(--muted)">{{ $n($items->sum('cutting_minutes'), 0, ' mnt') }} cutting / {{ $n($items->sum('working_minutes'), 0, ' mnt') }} waktu kerja</div>
+            </div>
+            @if ($ct !== null)
+                <span class="chip {{ \App\Models\ProductionForm::LEVEL_CHIPS[\App\Models\ProductionForm::cuttingLevel($ct)] }} !h-8 !text-[16px] !font-semibold !px-2.5">{{ $pct($ct) }}</span>
+            @else
+                <span class="text-[18px] font-bold" style="color:var(--muted)">–</span>
+            @endif
+        </div>
+        <div class="card card-pad flex items-center gap-4">
+            <span class="grid place-items-center w-11 h-11 rounded-xl shrink-0" style="background:var(--surface-2)"><x-icon name="triangle-alert" :size="22" /></span>
+            <div class="min-w-0 flex-1">
+                <div class="text-[12.5px]" style="color:var(--ink-2)">NG rate</div>
+                <div class="text-[12px]" style="color:var(--muted)">{{ $n($items->sum('second_grade_qty'), 0, ' pcs') }} reject / {{ $n($items->sum(fn ($it) => (int) $it->ok_qty + (int) $it->second_grade_qty + (int) $it->nc_qty), 0, ' pcs') }} total cutting</div>
+            </div>
+            <span class="text-[22px] font-bold tabular-nums">{{ $pct($ng) }}</span>
+        </div>
+    </div>
+
     @foreach ($form->items as $i => $it)
         @php
             $setup = $it->problems->where('kind', 'setup');
@@ -21,7 +51,7 @@
             </div>
             <div class="px-5 pb-5 space-y-4">
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    @foreach ([['Start planning', $it->planned_start ? substr($it->planned_start, 0, 5) : '–'], ['Qty planning', $n($it->planned_qty, 0, ' pcs')], ['Waktu kerja', $n($it->working_minutes, 0, ' mnt')], ['Cutting time', $n($it->cutting_minutes, 0, ' mnt')], ['Std output', $n($it->std_output, 1, ' pcs/j')], ['Act output', $n($it->act_output, 1, ' pcs/j')], ['Hasil OK', $n($it->ok_qty, 0, ' pcs')], ['Reject', $n($it->second_grade_qty, 0, ' pcs')], ['NC', $n($it->nc_qty, 0, ' pcs')], ['Capaian', (float) $it->std_output > 0 && $it->act_output !== null ? $n((float) $it->act_output / (float) $it->std_output * 100, 1).'%' : '–']] as [$l, $v])
+                    @foreach ([['Start planning', $it->planned_start ? substr($it->planned_start, 0, 5) : '–'], ['Qty planning', $n($it->planned_qty, 0, ' pcs')], ['Waktu kerja', $n($it->working_minutes, 0, ' mnt')], ['Cutting time', $n($it->cutting_minutes, 0, ' mnt')], ['Std output', $n($it->std_output, 1, ' pcs/j')], ['Act output', $n($it->act_output, 1, ' pcs/j')], ['Hasil OK', $n($it->ok_qty, 0, ' pcs')], ['Reject', $n($it->second_grade_qty, 0, ' pcs')], ['NC', $n($it->nc_qty, 0, ' pcs')], ['Capaian', (float) $it->std_output > 0 && $it->act_output !== null ? $n((float) $it->act_output / (float) $it->std_output * 100, 1).'%' : '–'], ['Cutting time %', $it->working_minutes > 0 ? $n($it->cutting_minutes / $it->working_minutes * 100, 1).'%' : '–'], ['NG rate %', ($tot = (int) $it->ok_qty + (int) $it->second_grade_qty + (int) $it->nc_qty) > 0 ? $n($it->second_grade_qty / $tot * 100, 1).'%' : '–']] as [$l, $v])
                         <div class="rounded-xl px-3 py-2.5" style="background:var(--surface-2)">
                             <div class="text-[11.5px]" style="color:var(--muted)">{{ $l }}</div>
                             <div class="text-[15px] font-semibold mt-0.5">{{ $v }}</div>

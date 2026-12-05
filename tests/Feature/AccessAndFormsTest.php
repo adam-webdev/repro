@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\ActivityLog;
 use App\Models\Area;
+use App\Models\Attachment;
 use App\Models\Employee;
 use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
@@ -98,7 +99,7 @@ class AccessAndFormsTest extends TestCase
 
         $payload = fn (array $item = []) => [
             'form_date' => now()->subDays(3)->toDateString(), // back date
-            'shift' => 2,
+            'operator_name' => 'Budi Operator', 'shift' => 2,
             'items' => [array_merge([
                 'machine_type' => 'laser', 'machine_id' => $laser->id, 'order_no' => '408894', 'dimension' => 'Ø10 × 1,3 × 862',
                 'planned_start' => '07:30', 'planned_qty' => 1200, 'working_minutes' => 430, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Produksi lancar',
@@ -129,12 +130,7 @@ class AccessAndFormsTest extends TestCase
         $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => now()->subDays(32)->toDateString()] + $payload())->assertStatus(422)->assertJsonValidationErrors('form_date');
         $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => 'kemarin'] + $payload())->assertStatus(422)->assertJsonValidationErrors('form_date');
 
-        // hasil (OK + Reject + NC) maksimal 150% qty planning: planning 10 hasil 5.000 ditolak; tepat 150% diterima (dicek di bawah)
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 10, 'ok_qty' => 5000]))->assertStatus(422)
-            ->assertJsonValidationErrors(['items.0.ok_qty' => 'Total hasil (OK + Reject + NC) 5.000 pcs melebihi 150% qty planning (maks. 15 pcs). Periksa hasil atau qty planning.']);
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 10, 'ok_qty' => 14, 'second_grade_qty' => 1, 'reject_reason' => 'Burry', 'nc_qty' => 1, 'nc_reason' => 'OD kurang']))
-            ->assertStatus(422)->assertJsonValidationErrors('items.0.ok_qty');
-        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => 0]))->assertStatus(422)->assertJsonValidationErrors('items.0.planned_qty');
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => -1]))->assertStatus(422)->assertJsonValidationErrors('items.0.planned_qty');
 
         // kolom wajib (*), termasuk keterangan; reject & NC boleh kosong (tidak dikirim di payload)
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['order_no' => null, 'dimension' => null, 'std_output' => null, 'ok_qty' => null, 'planned_start' => null, 'planned_qty' => null, 'note' => '']))
@@ -179,8 +175,11 @@ class AccessAndFormsTest extends TestCase
         // karu: tabel & detail form miliknya + tombol Edit, tanpa nama / riwayat input
         $areaPage = route('forms.production.area', [$form->form_date->toDateString(), 'semua']);
         $this->actingAs($karu)->get($areaPage)->assertOk()
-            ->assertSee(route('forms.production.edit', $form))->assertSee('CUTL-501 · 408894')->assertDontSee('Terakhir diedit');
-        $this->actingAs($karu)->get("/forms/produksi/{$form->id}")->assertOk()->assertDontSee('Lihat 1 perubahan')->assertDontSee('Terakhir diubah');
+            ->assertSee(route('forms.production.edit', $form))->assertSee('CUTL-501 · 408894')->assertDontSee('Terakhir diedit')
+            ->assertSee('<span class="chip chip-warn">83,7%</span>', false); // cutting 360 / waktu kerja 430
+        $this->actingAs($karu)->get("/forms/produksi/{$form->id}")->assertOk()->assertDontSee('Lihat 1 perubahan')->assertDontSee('Terakhir diubah')
+            ->assertSee('83,7%')->assertSee('0,5%'); // NG rate = reject 5 / (OK 950 + reject 5 + NC 2)
+        $this->assertSame(['good', 'warn', 'warn', 'crit'], array_map(ProductionForm::cuttingLevel(...), [100.0, 99.9, 80.0, 79.9]));
 
         // supervisor: melihat nama karu, siapa & kapan input / edit, tapi tidak bisa mengubah
         $admin = $this->makeUser('produksi');
@@ -194,6 +193,10 @@ class AccessAndFormsTest extends TestCase
         $this->actingAs($other)->get('/forms/produksi')->assertOk()->assertDontSee('408894');
         $this->actingAs($other)->get("/forms/produksi/{$form->id}")->assertForbidden();
         $this->actingAs($other)->putJson("/forms/produksi/{$form->id}", $payload())->assertForbidden();
+
+        // hasil OK tidak berpacu pada qty planning: planning 0 (PRO tanpa planning) tetap bisa diisi hasil OK
+        $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload(['planned_qty' => 0, 'ok_qty' => 5000]))->assertOk();
+        $this->assertSame([0, 5000], [$form->items()->first()->planned_qty, $form->items()->first()->ok_qty]);
 
         // hapus = soft delete, tetap bisa ditelusuri
         $this->actingAs($karu)->delete("/forms/produksi/{$form->id}")->assertRedirect();
@@ -238,12 +241,12 @@ class AccessAndFormsTest extends TestCase
 
         // 3. data form di area itu, kotak DT berwarna; filter DT ikut berlaku
         $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a1->id]))->assertOk()
-            ->assertSeeInOrder(['400010', 'dt-good', '10 mnt'])->assertSeeInOrder(['400015', 'dt-warn', '15 mnt'])
+            ->assertSeeInOrder(['400010', 'chip-ok', '10 mnt'])->assertSeeInOrder(['400015', 'chip-warn', '15 mnt'])
             ->assertDontSee('CUTL-501 · 400020');
         $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a1->id, 'dt' => 'warn']))->assertOk()
             ->assertSee('CUTL-501 · 400015')->assertDontSee('CUTL-501 · 400010');
         $this->actingAs($supervisor)->get(route('forms.production.area', [$date, $a2->id]))->assertOk()
-            ->assertSeeInOrder(['400020', 'dt-crit', '20 mnt'])->assertDontSee('CUTL-501 · 400099');
+            ->assertSeeInOrder(['400020', 'chip-crit', '20 mnt'])->assertDontSee('CUTL-501 · 400099');
         $this->actingAs($supervisor)->get(route('forms.production.area', [$date, 'xyz']))->assertNotFound();
         $this->assertSame('Supervisor', User::ROLES['produksi']);
     }
@@ -254,7 +257,7 @@ class AccessAndFormsTest extends TestCase
         $machine = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
         $oldDate = now()->subDays(60)->toDateString();
         $form = ProductionForm::create(['form_date' => $oldDate, 'shift' => 1, 'user_id' => $karu->id, 'created_by' => $karu->id]);
-        $payload = fn (string $date) => ['form_date' => $date, 'shift' => 1, 'items' => [[
+        $payload = fn (string $date) => ['form_date' => $date, 'operator_name' => 'Budi Operator', 'shift' => 1, 'items' => [[
             'machine_id' => $machine->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
             'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 15, 'note' => 'Lancar',
         ]]];
@@ -313,7 +316,7 @@ class AccessAndFormsTest extends TestCase
             'machine_type' => 'exs', 'machine_id' => $exs->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 1000,
             'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Lancar',
         ], $o);
-        $payload = fn (array $items) => ['form_date' => now()->subDay()->toDateString(), 'shift' => 1, 'items' => $items];
+        $payload = fn (array $items) => ['form_date' => now()->subDay()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'items' => $items];
 
         $this->actingAs($karu)->postJson('/forms/produksi', $payload([$item(['order_no' => "99'01<b>", 'std_output' => 0])]))->assertStatus(422)
             ->assertJsonValidationErrors(['items.0.order_no' => 'No. PRO hanya boleh berisi angka.', 'items.0.std_output' => 'Std output harus lebih dari 0.']);
@@ -402,7 +405,7 @@ class AccessAndFormsTest extends TestCase
             'compliance_option_ids' => [$apd->id, $fiveR->id], 'actual_cutting' => 300, 'problem' => 'Tidak ada', 'attachments' => [$photo()],
         ], $c);
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [['machine_id' => $m->id]],
         ])->assertStatus(422)->assertJsonValidationErrors([
             'checks.0.check_time', 'checks.0.customer', 'checks.0.dimension', 'checks.0.d1',
@@ -410,20 +413,20 @@ class AccessAndFormsTest extends TestCase
         ])->assertJsonMissingValidationErrors(['checks.0.p2', 'checks.0.p3', 'checks.0.planned_start', 'checks.0.planned_qty', 'checks.0.attachments']);
         // maksimal 2 angka di belakang koma; JIG In wajib disertai ukuran jig
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [$full(['p1' => '28,123'])],
         ])->assertStatus(422)->assertJsonValidationErrors('checks.0.p1');
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [$full(['jig_sizes' => []])],
         ])->assertStatus(422)->assertJsonValidationErrors("checks.0.jig_sizes.{$jigIn->id}");
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [$full(['jig_option_ids' => [], 'visual_option_id' => null, 'compliance_option_ids' => []])],
         ])->assertStatus(422)->assertJsonValidationErrors(['checks.0.jig_option_ids', 'checks.0.visual_option_id', 'checks.0.compliance_option_ids']);
 
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [
                 $full(),
                 $full(['check_time' => '17:00', 'p2' => null, 'p3' => null, 'jig_option_ids' => [], 'jig_other' => 'JIG khusus', 'problem' => 'Burry', 'compliance_option_ids' => [$apd->id], 'attachments' => []]),
@@ -443,7 +446,7 @@ class AccessAndFormsTest extends TestCase
 
         // opsi grup lain tidak boleh dipakai sebagai kontrol kepatuhan
         $this->actingAs($karu)->postJson('/forms/evaluasi', [
-            'form_date' => now()->toDateString(), 'shift' => 1,
+            'form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'checks' => [$full(['compliance_option_ids' => [$visualNg->id]])],
         ])->assertStatus(422)->assertJsonValidationErrors('checks.0.compliance_option_ids');
 
@@ -461,7 +464,7 @@ class AccessAndFormsTest extends TestCase
         $this->assertSame('15:00 ✗', $ws->getCell('A11')->getFormattedValue(), 'visual NG: silang merah di samping jam');
         $this->assertSame('DC2626', $ws->getStyle('A11')->getFont()->getColor()->getRGB());
         $this->assertStringContainsString('Penggunaan APD, 5R', $ws->getCell('N11')->getValue());
-        $this->assertStringContainsString('Foto: '.route('attachments.show', DB::table('attachments')->whereNotNull('attachable_id')->value('id')), $ws->getCell('P11')->getValue());
+        $this->assertStringContainsString('Foto: '.Attachment::whereNotNull('attachable_id')->firstOrFail()->url(), $ws->getCell('P11')->getValue());
         $this->assertSame('In/Out : ✓ In (Ø12)', $ws->getCell('K11')->getValue());
         $this->assertSame('28,12 / 28,1 / 28', $ws->getCell('J11')->getValue());
         $this->assertStringContainsString('Jig: Lainnya: JIG khusus', $ws->getCell('P13')->getValue());

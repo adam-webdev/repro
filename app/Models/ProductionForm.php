@@ -50,6 +50,9 @@ class ProductionForm extends Model
     /** Kolom DT berwarna & filter DT: label dari level hijau / kuning / merah. */
     public const DT_LEVELS = ['good' => 'Hijau', 'warn' => 'Kuning', 'crit' => 'Merah'];
 
+    /** Kelas badge per level (DT & cutting time), sama dengan badge Cutting time di tabel Performa per mesin dashboard. */
+    public const LEVEL_CHIPS = ['good' => 'chip-ok', 'warn' => 'chip-warn', 'crit' => 'chip-crit'];
+
     /** Level warna DT (menit): good = hijau, warn = kuning, crit = merah (batas di config production.dt_levels). */
     public static function dtLevel(int $minutes): string
     {
@@ -58,6 +61,34 @@ class ProductionForm extends Model
         return match (true) {
             $minutes <= $levels['good_max'] => 'good',
             $minutes < $levels['crit_min'] => 'warn',
+            default => 'crit',
+        };
+    }
+
+    /** Cutting time % satu form: total menit cutting / total waktu kerja semua PRO (1 desimal). Null bila waktu kerja kosong. */
+    public function cuttingTimePercent(): ?float
+    {
+        $working = (int) $this->items->sum('working_minutes');
+
+        return $working > 0 ? round($this->items->sum('cutting_minutes') / $working * 100, 1) : null;
+    }
+
+    /** NG rate % satu form: reject / total cutting (OK + reject + NC) semua PRO (1 desimal). Null bila belum ada hasil. */
+    public function ngRatePercent(): ?float
+    {
+        $total = (int) $this->items->sum(fn ($it) => (int) $it->ok_qty + (int) $it->second_grade_qty + (int) $it->nc_qty);
+
+        return $total > 0 ? round($this->items->sum('second_grade_qty') / $total * 100, 1) : null;
+    }
+
+    /** Level warna cutting time %: good = hijau, warn = kuning, crit = merah (batas di config production.cutting_levels). */
+    public static function cuttingLevel(float $percent): string
+    {
+        $levels = config('production.cutting_levels');
+
+        return match (true) {
+            $percent >= $levels['good_min'] => 'good',
+            $percent >= $levels['warn_min'] => 'warn',
             default => 'crit',
         };
     }

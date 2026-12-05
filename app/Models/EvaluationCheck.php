@@ -66,14 +66,17 @@ class EvaluationCheck extends Model
         return $this->belongsTo(FormOption::class, 'visual_option_id');
     }
 
-    /** Hasil visual untuk tanda di samping jam cek: ok (centang hijau), ng (silang merah), null = lainnya / kosong. */
+    /**
+     * Hasil visual untuk tanda di samping jam cek: ok (centang hijau) hanya bila OK;
+     * NG, Perlu tindak lanjut & Lainnya = ng (silang merah); null bila visual kosong.
+     */
     public function visualStatus(): ?string
     {
-        return match (strtoupper(trim((string) $this->visual?->label))) {
-            'OK' => 'ok',
-            'NG' => 'ng',
-            default => null,
-        };
+        if (! $this->visual && blank($this->visual_other)) {
+            return null;
+        }
+
+        return strtoupper(trim((string) $this->visual?->label)) === 'OK' ? 'ok' : 'ng';
     }
 
     /** Kontrol kepatuhan: boleh lebih dari satu centang. */

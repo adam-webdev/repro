@@ -10,7 +10,6 @@
         'uploadUrl' => route('attachments.store'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
-        'maxResultPercent' => (int) config('production.max_result_vs_plan_percent'),
     ];
 @endphp
 <div class="karu max-w-3xl mx-auto space-y-4" x-data="productionForm(@js($cfg))">
@@ -20,7 +19,7 @@
     <div class="alert alert-info text-[13px]">
         <x-icon name="info" :size="16" />
         <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b> dan foto (opsional); bila Reject diisi, <b>keterangan reject</b> wajib, bila Hasil NC diisi, <b>keterangan NC</b> wajib. <b>Keterangan</b> (penjelasan &amp; penyelesaian reject / NC) selalu wajib.
-            Total hasil (OK + Reject + NC) maksimal <b>{{ config('production.max_result_vs_plan_percent') }}% qty planning</b>; tanggal paling lama <b>{{ config('production.karu_backdate_days') }} hari ke belakang</b>.
+            Hasil OK boleh kurang atau lebih dari qty planning; tanggal paling lama <b>{{ config('production.karu_backdate_days') }} hari ke belakang</b>.
             <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
     </div>
 
@@ -72,7 +71,7 @@
                             </label>
                             <label class="block min-w-0">
                                 <span class="label">Qty planning (pcs) *</span>
-                                <input type="number" inputmode="numeric" min="1" class="input" x-model="it.planned_qty" :class="err(`items.${i}.planned_qty`) && 'is-invalid'" :data-error="err(`items.${i}.planned_qty`) ? 1 : null">
+                                <input type="number" inputmode="numeric" min="0" class="input" x-model="it.planned_qty" :class="err(`items.${i}.planned_qty`) && 'is-invalid'" :data-error="err(`items.${i}.planned_qty`) ? 1 : null">
                                 <span class="field-err" x-text="err(`items.${i}.planned_qty`)"></span>
                             </label>
                         </div>

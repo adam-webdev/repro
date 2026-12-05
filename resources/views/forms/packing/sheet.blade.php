@@ -2,8 +2,8 @@
 @php $user = auth()->user(); @endphp
 <div class="max-w-[1500px] mx-auto space-y-4">
     <div class="card card-pad">
-        <div class="flex flex-wrap items-start gap-3">
-            <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-3">
+            <div class="min-w-0">
                 <div class="text-[12px]" style="color:var(--muted)">Daily Supervisory Control Kepala Regu Marking {{ $kindLabel }} · PDR/PP/14</div>
                 <div class="text-[18px] font-semibold mt-0.5">{{ $kindLabel }}{{ $area ? ' '.$areaLabel : '' }} · {{ $date->translatedFormat('l, d F Y') }}</div>
                 <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">
@@ -11,7 +11,8 @@
                     {{ $forms->map(fn ($f) => $f->user ? $f->karuLabel() : null)->filter()->unique()->join(', ') ?: 'belum ada karu' }}
                 </div>
             </div>
-            <div class="flex flex-wrap gap-2">
+            @include('forms.evaluation._time_boxes')
+            <div class="flex flex-wrap gap-2 xl:ml-auto">
                 <a href="{{ route('forms.evaluation.day', $date->toDateString()) }}" class="btn"><x-icon name="arrow-left" :size="16" />Kembali</a>
                 @if ($checks->isNotEmpty() && $user->hasRole('produksi'))
                     <a href="{{ route('forms.packing.sheet-export', array_filter([$kind, $date->toDateString(), $area])) }}" class="btn"><x-icon name="download" :size="16" />Export Excel</a>

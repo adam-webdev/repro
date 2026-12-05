@@ -2,12 +2,12 @@
 
 namespace Tests\Feature;
 
-use App\Models\Attachment;
 use App\Models\FormOption;
 use App\Models\PackingCheck;
 use App\Models\PackingForm;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
@@ -50,10 +50,27 @@ class PackingRepairFormTest extends TestCase
         ]);
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * Setiap baris otomatis diberi "Pengecekan visual pipa" (wajib) + foto baru milik karu yang sedang login,
+     * kecuali barisnya kosong atau sudah menentukan pipe_attachments sendiri. Baris repair dikenali dari ncr_no.
+     *
+     * @return array<string, mixed>
+     */
     private function payload(array $checks, array $header = []): array
     {
-        return $header + ['form_date' => now()->toDateString(), 'shift' => 1, 'packing_area' => 'eksisting', 'checks' => $checks];
+        $user = auth()->user();
+        $checks = array_map(function ($c) use ($user) {
+            if (! is_array($c) || ! $c || array_key_exists('pipe_attachments', $c)) {
+                return $c;
+            }
+            $pipe = $this->option(array_key_exists('ncr_no', $c) ? 'repair_compliance' : 'packing_compliance', FormOption::VISUAL_PIPE);
+            $c['compliance_option_ids'] = array_values(array_unique([...($c['compliance_option_ids'] ?? []), $pipe]));
+            $c['pipe_attachments'] = $user ? [DB::table('attachments')->insertGetId(['user_id' => $user->id, 'path' => 'pipa.jpg', 'created_at' => now(), 'updated_at' => now()])] : [];
+
+            return $c;
+        }, $checks);
+
+        return $header + ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'packing_area' => 'eksisting', 'checks' => $checks];
     }
 
     private function sheetFrom(TestResponse $response): Worksheet
@@ -96,20 +113,23 @@ class PackingRepairFormTest extends TestCase
         $this->assertEquals([10.02, 862.12, 862.1, 862.0], [(float) $check->od_mm, (float) $check->l1, (float) $check->l2, (float) $check->l3]);
         $this->assertNull($check->ib_height_mm, 'Tinggi IB boleh kosong');
         $this->assertSame('Packing Inline', $check->packingTypeText());
-        $this->assertSame('Penggunaan APD', $check->complianceText());
+        $this->assertSame('Penggunaan APD, Pengecekan visual pipa', $check->complianceText());
         $this->assertFalse($check->packaging_ok, 'Kondisi packaging NG');
         $this->assertTrue($check->hasNonconformity());
         $this->assertTrue($check->ik_ok);
         $this->assertFalse($check->ps_ok);
 
         $this->actingAs($karu)->get(route('forms.evaluation.day', $date))->assertOk()
-            ->assertSee(route('forms.packing.sheet', ['packing', $date]))->assertSee('1 pengecekan')->assertDontSee('Segera hadir');
+            ->assertSee(route('forms.packing.sheet', ['packing', $date]))->assertSee('1 pengecekan')->assertDontSee('Segera hadir')
+            ->assertSee('09:15 WIB');
         $this->actingAs($karu)->get(route('forms.evaluation.index'))->assertOk()->assertSee(route('forms.evaluation.day', $date));
         // lembar: semua area, bisa disaring per area packing
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date]))->assertOk()
-            ->assertSee('408894')->assertSee('Kondisi NG')->assertSee('Tidak sesuai')->assertSee('Kesesuaian proses')->assertSee('Eksisting')->assertDontSee('Export Excel');
+            ->assertSee('408894')->assertSee('Kondisi NG')->assertSee('Tidak sesuai')->assertSee('Kesesuaian proses')->assertSee('Eksisting')->assertDontSee('Export Excel')
+            ->assertSee('09:15 WIB');
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'eksisting']))->assertOk()->assertSee('408894');
-        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'ekspansi']))->assertOk()->assertDontSee('408894');
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'ekspansi']))->assertOk()->assertDontSee('408894')
+            ->assertDontSee('09:15 WIB');
     }
 
     public function test_repair_allows_up_to_six_manpower_without_packaging_ib_or_ik_ps(): void
@@ -176,7 +196,7 @@ class PackingRepairFormTest extends TestCase
         $this->assertSame('Lain-lain: Bengkok', $check->defectText());
         $this->assertSame('Gerinda, Majun, Lain-lain: Amplas 400', $check->toolText());
         $this->assertSame('Lainnya: QC Incoming', $check->departmentText());
-        $this->assertSame('Penggunaan APD, Instruksi kerja', $check->complianceText());
+        $this->assertSame('Penggunaan APD, Instruksi kerja, Pengecekan visual pipa', $check->complianceText());
 
         // hanya alat bantu Lain-lain juga cukup; defect dari daftar disimpan sebagai pilihan (huruf besar/kecil bebas)
         $this->actingAs($karu)->putJson(route('forms.packing.update', $check->form), $this->payload([$this->repairCheck([
@@ -198,19 +218,29 @@ class PackingRepairFormTest extends TestCase
             ->assertOk()->assertJsonMissingValidationErrors();
 
         $check = PackingCheck::sole();
-        $this->assertSame('Validasi awal ST, Periodikal cek', $check->complianceText());
-        $this->assertCount(0, Attachment::where('attachable_id', $check->id)->get());
+        $this->assertSame('Pengecekan visual pipa, Validasi awal ST, Periodikal cek', $check->complianceText());
+        $this->assertCount(0, $check->attachments, 'ST & periodikal tidak butuh foto; yang ada hanya foto visual pipa');
+        $this->assertCount(1, $check->pipePhotos);
     }
 
-    public function test_visual_pipe_compliance_needs_a_photo_or_link(): void
+    public function test_visual_pipe_must_be_ticked_with_a_direct_photo_on_packing_and_repair(): void
     {
         $karu = $this->user('ka044');
+        $apd = $this->option('packing_compliance', 'Penggunaan APD');
         $pipe = $this->option('packing_compliance', FormOption::VISUAL_PIPE);
 
-        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe]])]))
-            ->assertStatus(422)->assertJsonValidationErrors('checks.0.pipe_attachments');
-        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe], 'pipe_photo_url' => 'https://example.com/pipa.jpg'])]))
-            ->assertOk();
+        // tidak dicentang → ditolak (packing & repair)
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$apd], 'pipe_attachments' => []])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.compliance_option_ids' => 'Pengecekan visual pipa wajib dicentang.']);
+        $this->actingAs($karu)->postJson('/forms/packing/repair', $this->payload([$this->repairCheck(['pipe_attachments' => []])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.compliance_option_ids' => 'Pengecekan visual pipa wajib dicentang.']);
+
+        // dicentang tapi hanya link gambar → tetap wajib foto langsung
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe], 'pipe_attachments' => [], 'pipe_photo_url' => 'https://example.com/pipa.jpg'])]))
+            ->assertStatus(422)->assertJsonValidationErrors(['checks.0.pipe_attachments' => 'Foto visual pipa wajib diambil langsung dengan kamera.']);
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check(['compliance_option_ids' => [$pipe]])]))->assertOk();
+        $this->assertCount(1, PackingCheck::firstOrFail()->pipePhotos);
     }
 
     public function test_only_owner_edits_and_only_admin_exports_in_template_layout(): void

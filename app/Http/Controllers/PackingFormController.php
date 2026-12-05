@@ -46,6 +46,7 @@ class PackingFormController extends Controller
             'areaCounts' => $all->countBy(fn (PackingCheck $c) => $c->form->packing_area),
             'checks' => $checks,
             'forms' => $checks->pluck('form')->unique('id')->values(),
+            'lastCheck' => EvaluationFormController::latestCheckTime($checks->map(fn (PackingCheck $c) => (object) ['shift' => $c->form->shift, 'check_time' => $c->check_time])),
             'canCreate' => $request->user()->hasRole('karu'),
         ]);
     }
@@ -120,6 +121,7 @@ class PackingFormController extends Controller
                 'shift' => $form->shift,
                 'packing_area' => $form->packing_area,
                 'substitute_for_id' => $form->substitute_for_id,
+                'operator_name' => $form->operator_name,
                 'checks' => $form->checks->map(fn (PackingCheck $c) => [
                     'id' => $c->id,
                     'check_time' => $c->check_time ? substr($c->check_time, 0, 5) : '',

@@ -12,17 +12,24 @@ use App\Models\Machine;
 use App\Models\PackingCheck;
 use App\Models\PackingForm;
 use App\Models\ProductionForm;
+use App\Models\RepairReport;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 /** Simpan / ubah / hapus Form Rekapan (produksi), Form Daily Supervisor (evaluasi) & Form Packing / Repair, lengkap dengan audit trail. */
 class KaruFormService
 {
+    /** Form Daily Supervisor, Packing & Repair: "Pengecekan visual pipa" wajib di setiap baris, dengan foto langsung. */
+    public const PIPE_REQUIRED = 'Pengecekan visual pipa wajib dicentang.';
+
+    public const PIPE_PHOTO_REQUIRED = 'Foto visual pipa wajib diambil langsung dengan kamera.';
+
     public static function canEdit(User $user, Model $form): bool
     {
         return ! $form->trashed() && ($user->isMaster() || ($user->role === 'karu' && $form->user_id === $user->id));
@@ -32,7 +39,9 @@ class KaruFormService
      * Info bagian atas form: akun karu pengganti (area wajib dipilih) & area awal (area tugas karu).
      * Semua karu bisa input di semua area & mesin.
      *
-     * @return array{substituteAccount: bool, defaultAreaId: ?int}
+     * userId: draf isian di perangkat dipisah per akun (HP / tablet bisa dipakai bergantian beberapa karu).
+     *
+     * @return array{substituteAccount: bool, defaultAreaId: ?int, userId: int}
      */
     public static function headerContext(User $user, ?Model $form): array
     {
@@ -41,6 +50,7 @@ class KaruFormService
         return [
             'substituteAccount' => $owner->isSubstitute(),
             'defaultAreaId' => $form ? null : $owner->area_id,
+            'userId' => $user->id,
         ];
     }
 
@@ -54,9 +64,10 @@ class KaruFormService
                 ->map(fn ($m) => ['id' => $m->id, 'code' => $m->code, 'area_id' => $m->area_id, 'type' => Machine::formType($m->code)])->values(),
             'machineTypes' => collect(config('production.machine_types'))->map(fn ($d, $k) => ['key' => $k, 'label' => $d['label']])->values(),
             'options' => $opts->groupBy('group')->map(fn ($g) => $g->map(fn ($o) => ['id' => $o->id, 'type' => $o->machine_type, 'label' => $o->label])->values()),
-            'customers' => Customer::orderBy('name')->pluck('name'),
+            'customers' => Customer::pickList(),
             'visualPipeId' => FormOption::visualPipeId(),
             'jigSizeIds' => FormOption::jigSizeIds(),
+            'noJigId' => FormOption::noJigId(),
         ];
     }
 
@@ -72,7 +83,7 @@ class KaruFormService
             'items.*.order_no' => ['required', 'string', 'max:20', 'regex:/^\d+$/'],
             'items.*.dimension' => 'required|string|max:60',
             'items.*.planned_start' => 'required|date_format:H:i',
-            'items.*.planned_qty' => 'required|integer|min:1|max:10000000',
+            'items.*.planned_qty' => 'required|integer|min:0|max:10000000', // 0 boleh: PRO tanpa planning tetap bisa diisi hasil OK
             'items.*.working_minutes' => 'required|integer|min:0|max:1440',
             'items.*.cutting_minutes' => 'required|integer|min:0|max:1440',
             'items.*.std_output' => 'required|numeric|gt:0|max:100000',
@@ -108,13 +119,6 @@ class KaruFormService
                 $errors["items.$i.problem_minutes"] = "Total menit Set Up + Bongkar + Downtime ({$used} mnt) melebihi sisa waktu kerja − cutting time ({$spare} mnt). "
                     .'Kurangi menit salah satunya.';
             }
-            // total hasil (OK + Reject + NC) tidak boleh jauh melebihi qty planning (salah ketik, mis. planning 10 hasil 5.000)
-            $result = (int) $it['ok_qty'] + (int) ($it['second_grade_qty'] ?? 0) + (int) ($it['nc_qty'] ?? 0);
-            $maxResult = (int) floor((int) $it['planned_qty'] * config('production.max_result_vs_plan_percent') / 100);
-            if ($result > $maxResult) {
-                $errors["items.$i.ok_qty"] = 'Total hasil (OK + Reject + NC) '.number_format($result, 0, ',', '.').' pcs melebihi '
-                    .config('production.max_result_vs_plan_percent').'% qty planning (maks. '.number_format($maxResult, 0, ',', '.').' pcs). Periksa hasil atau qty planning.';
-            }
             if (($it['second_grade_qty'] ?? 0) > 0 && blank($it['reject_reason'] ?? null)) {
                 $errors["items.$i.reject_reason"] = 'Keterangan reject wajib diisi karena ada reject.';
             }
@@ -143,12 +147,12 @@ class KaruFormService
             $form ??= new ProductionForm(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
                 'form_date' => $d['form_date'], 'shift' => $d['shift'], 'area_id' => $d['area_id'] ?? null,
-                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'updated_by' => $user->id,
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
             ]);
             $isNew = ! $form->exists;
             $form->save();
 
-            $this->detachOld($form->items()->pluck('id'), 'production_item');
+            $released = $this->detachOld($form->items()->pluck('id'), 'production_item');
             $form->items()->delete();
             foreach (array_values($d['items']) as $i => $it) {
                 $item = $form->items()->create([
@@ -170,6 +174,7 @@ class KaruFormService
                 }
                 $this->attach($it['attachments'] ?? [], 'production_item', $item->id);
             }
+            $this->purgeRemoved($released);
 
             $this->log($isNew, $form, $before, $form->snapshot());
             SummaryBuilder::bumpCache();
@@ -264,6 +269,7 @@ class KaruFormService
         $groups = FormOption::pluck('group', 'id');
         $visualPipeId = FormOption::visualPipeId();
         $jigSizeIds = FormOption::jigSizeIds();
+        $noJigId = FormOption::noJigId();
         $errors = [];
         foreach ($d['checks'] as $i => $c) {
             $visualId = $c['visual_option_id'] ?? null;
@@ -278,6 +284,8 @@ class KaruFormService
             $jigIds = array_map('intval', $c['jig_option_ids'] ?? []);
             if (! $jigIds && blank($c['jig_other'] ?? null)) {
                 $errors["checks.$i.jig_option_ids"] = 'Jig wajib dicentang minimal satu (atau isi Lainnya).';
+            } elseif ($noJigId && in_array($noJigId, $jigIds, true) && (count($jigIds) > 1 || filled($c['jig_other'] ?? null))) {
+                $errors["checks.$i.jig_option_ids"] = 'Tanpa JIG tidak bisa digabung dengan jig lain.';
             }
             foreach ($jigIds as $id) {
                 if (($groups[$id] ?? null) !== 'jig') {
@@ -295,9 +303,12 @@ class KaruFormService
                     $errors["checks.$i.compliance_option_ids"] = 'Pilihan tidak valid.';
                 }
             }
+            // Pengecekan visual pipa wajib dicentang di setiap baris dan wajib foto langsung (link gambar tidak lagi cukup)
             $pipeChecked = $visualPipeId && in_array($visualPipeId, array_map('intval', $c['compliance_option_ids'] ?? []), true);
-            if ($pipeChecked && empty($c['pipe_attachments']) && blank($c['pipe_photo_url'] ?? null)) {
-                $errors["checks.$i.pipe_attachments"] = 'Pengecekan visual pipa dicentang: wajib unggah foto atau isi link gambar.';
+            if ($visualPipeId && ! $pipeChecked) {
+                $errors["checks.$i.compliance_option_ids"] = self::PIPE_REQUIRED;
+            } elseif ($pipeChecked && empty($c['pipe_attachments'])) {
+                $errors["checks.$i.pipe_attachments"] = self::PIPE_PHOTO_REQUIRED;
             }
         }
         $this->ensureAttachments($request, $d['checks'], $form, $errors, 'checks');
@@ -313,14 +324,14 @@ class KaruFormService
             $form ??= new EvaluationForm(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
                 'form_date' => $d['form_date'], 'shift' => $d['shift'], 'area_id' => $d['area_id'] ?? null,
-                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'updated_by' => $user->id,
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
             ]);
             $isNew = ! $form->exists;
             $form->save();
 
             // pengecekan lama diperbarui di tempat (id tetap, link & riwayat stabil); yang dibuang dihapus, yang baru dibuat
             $existing = $form->checks()->get()->keyBy('id');
-            $this->detachOld($existing->keys(), 'evaluation_check');
+            $released = $this->detachOld($existing->keys(), 'evaluation_check');
             $keptIds = collect($d['checks'])->pluck('id')->filter()->map(fn ($id) => (int) $id)->intersect($existing->keys());
             $form->checks()->whereNotIn('id', $keptIds)->delete();
             foreach (array_values($d['checks']) as $i => $c) {
@@ -353,6 +364,7 @@ class KaruFormService
                     $this->attach($c['pipe_attachments'] ?? [], 'evaluation_check', $check->id, Attachment::VISUAL_PIPE);
                 }
             }
+            $this->purgeRemoved($released);
 
             $this->log($isNew, $form, $before, $form->snapshot());
             SummaryBuilder::bumpCache();
@@ -374,7 +386,7 @@ class KaruFormService
             'kind' => $kind,
             'maxManpower' => PackingForm::MAX_MANPOWER[$kind],
             'options' => $opts->groupBy('group')->map(fn ($g) => $g->map(fn ($o) => ['id' => $o->id, 'label' => $o->label])->values()),
-            'customers' => Customer::orderBy('name')->pluck('name'),
+            'customers' => Customer::pickList(),
             'complianceGroup' => $complianceGroup,
             'visualPipeId' => FormOption::visualPipeId($complianceGroup),
             'otherLabel' => FormOption::OTHER,
@@ -507,8 +519,10 @@ class KaruFormService
                     $errors["checks.$i.compliance_option_ids"] = 'Pilihan tidak valid.';
                 }
             }
-            if ($pipeOn($c) && empty($c['pipe_attachments']) && blank($c['pipe_photo_url'] ?? null)) {
-                $errors["checks.$i.pipe_attachments"] = 'Pengecekan visual pipa dicentang: wajib unggah foto atau isi link gambar.';
+            if ($visualPipeId && ! $pipeOn($c)) {
+                $errors["checks.$i.compliance_option_ids"] = self::PIPE_REQUIRED;
+            } elseif ($pipeOn($c) && empty($c['pipe_attachments'])) {
+                $errors["checks.$i.pipe_attachments"] = self::PIPE_PHOTO_REQUIRED;
             }
         }
         $this->ensureAttachments($request, $d['checks'], $form, $errors, 'checks', 'packing_check');
@@ -523,14 +537,14 @@ class KaruFormService
             $form ??= new PackingForm(['kind' => $kind, 'user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
                 'form_date' => $d['form_date'], 'shift' => $d['shift'], 'packing_area' => $d['packing_area'],
-                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'updated_by' => $user->id,
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
             ]);
             $isNew = ! $form->exists;
             $form->save();
 
             // pengecekan lama diperbarui di tempat (id tetap, link & riwayat stabil); yang dibuang dihapus, yang baru dibuat
             $existing = $form->checks()->get()->keyBy('id');
-            $this->detachOld($existing->keys(), 'packing_check');
+            $released = $this->detachOld($existing->keys(), 'packing_check');
             $keptIds = collect($d['checks'])->pluck('id')->filter()->map(fn ($id) => (int) $id)->intersect($existing->keys());
             $form->checks()->whereNotIn('id', $keptIds)->delete();
             foreach (array_values($d['checks']) as $i => $c) {
@@ -572,10 +586,118 @@ class KaruFormService
                     $this->attach($c['pipe_attachments'] ?? [], 'packing_check', $check->id, Attachment::VISUAL_PIPE);
                 }
             }
+            $this->purgeRemoved($released);
 
             $this->log($isNew, $form, $before, $form->snapshot());
 
             return $form;
+        });
+    }
+
+    // ------------------------------------------------------------------ Laporan Sortir / Rework / Repair (QCC/QM/29)
+
+    /**
+     * Simpan Laporan Hasil Sortir / Rework / Repair: kepala laporan (waktu kerja, jenis pekerjaan, NCR, asal barang)
+     * + baris pipa (customer, order, spec, kode material, batch, ukuran, OK / NG). Keterangan wajib bila ada NG.
+     */
+    public function saveRepairReport(Request $request, ?RepairReport $report = null): RepairReport
+    {
+        // angka ukur boleh diketik dengan koma (mis. 31,8)
+        $items = $request->input('items');
+        if (is_array($items)) {
+            foreach ($items as $i => $it) {
+                foreach (['dia', 'thickness_mm', 'length_mm'] as $k) {
+                    if (is_array($it) && is_string($it[$k] ?? null)) {
+                        $v = str_replace(',', '.', preg_replace('/\s+/', '', $it[$k]));
+                        $items[$i][$k] = $v === '' ? null : $v;
+                    }
+                }
+            }
+            $request->merge(['items' => $items]);
+        }
+
+        $dec = ['required', 'numeric', 'min:0.01', 'max:100000', 'regex:/^\d+(\.\d{1,2})?$/'];
+        $code = ['nullable', 'string', 'max:60'];
+        $d = $this->validateHeader($request, $report, false) + $request->validate([
+            'start_time' => 'required|date_format:H:i',
+            'end_time' => 'required|date_format:H:i|different:start_time',
+            'job_type' => ['required', Rule::in(array_keys(RepairReport::JOB_TYPES))],
+            'job_type_other' => 'required_if:job_type,lain|nullable|string|max:100',
+            'ncr_no' => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z0-9\/.\-\s]+$/'],
+            'description' => 'nullable|string|max:500',
+            'source' => ['required', Rule::in(array_keys(RepairReport::SOURCES))],
+            'source_other' => 'required_if:source,lain|nullable|string|max:100',
+            'items' => 'required|array|min:1|max:60',
+            'items.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
+            'items.*.order_no' => $code, 'items.*.spec' => $code, 'items.*.material_code' => $code, 'items.*.batch_no' => $code,
+            'items.*.dia' => $dec, 'items.*.thickness_mm' => $dec, 'items.*.length_mm' => $dec,
+            'items.*.ok_qty' => 'required|integer|min:0|max:10000000',
+            'items.*.ng_qty' => 'nullable|integer|min:0|max:10000000',
+            'items.*.note' => 'nullable|string|max:255',
+        ], [
+            'items.required' => 'Tambahkan minimal satu baris pipa.',
+            'end_time.different' => 'Jam selesai tidak boleh sama dengan jam mulai.',
+            'job_type.required' => 'Pilih jenis pekerjaan.',
+            'job_type_other.required_if' => 'Tulis jenis pekerjaan lain-lain.',
+            'source.required' => 'Pilih asal barang (Dari).',
+            'source_other.required_if' => 'Tulis asal barang lainnya.',
+            'ncr_no.regex' => 'No. NCR hanya boleh berisi huruf, angka, spasi, dan tanda - / .',
+            'items.*.customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
+            'items.*.dia.min' => ':attribute harus lebih dari 0.',
+            'items.*.thickness_mm.min' => ':attribute harus lebih dari 0.',
+            'items.*.length_mm.min' => ':attribute harus lebih dari 0.',
+        ] + $this->messages(), [
+            'start_time' => 'Jam mulai', 'end_time' => 'Jam selesai', 'ncr_no' => 'No. NCR', 'description' => 'Uraian pekerjaan',
+            'items.*.customer' => 'Customer', 'items.*.order_no' => 'No. order', 'items.*.spec' => 'Spec', 'items.*.material_code' => 'Kode material',
+            'items.*.batch_no' => 'No. batch', 'items.*.dia' => 'Dia', 'items.*.thickness_mm' => 'Tebal', 'items.*.length_mm' => 'Panjang',
+            'items.*.ok_qty' => 'Jumlah OK', 'items.*.ng_qty' => 'Jumlah NG', 'items.*.note' => 'Keterangan',
+        ] + $this->attributes());
+
+        $errors = [];
+        foreach ($d['items'] as $i => $it) {
+            if ((int) ($it['ng_qty'] ?? 0) > 0 && blank($it['note'] ?? null)) {
+                $errors["items.$i.note"] = 'Keterangan wajib diisi karena ada NG.';
+            }
+        }
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $before = $report?->snapshot();
+
+        return DB::transaction(function () use ($request, $report, $d, $before) {
+            $user = $request->user();
+            $report ??= new RepairReport(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
+            $text = fn (?string $v) => filled($v) ? trim($v) : null;
+            $report->fill([
+                'form_date' => $d['form_date'], 'shift' => $d['shift'],
+                'start_time' => $d['start_time'], 'end_time' => $d['end_time'],
+                'job_type' => $d['job_type'], 'job_type_other' => $d['job_type'] === 'lain' ? $text($d['job_type_other'] ?? null) : null,
+                'ncr_no' => $text($d['ncr_no'] ?? null), 'description' => $text($d['description'] ?? null),
+                'source' => $d['source'], 'source_other' => $d['source'] === 'lain' ? $text($d['source_other'] ?? null) : null,
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
+            ]);
+            $isNew = ! $report->exists;
+            $report->save();
+
+            // baris pipa disimpan ulang sesuai urutan isian (tidak punya foto / tautan, jadi aman dibuat ulang)
+            $report->items()->delete();
+            foreach (array_values($d['items']) as $i => $it) {
+                $customerName = Customer::normalizeName($it['customer'] ?? null);
+                $report->items()->create([
+                    'seq' => $i + 1,
+                    'customer_id' => $customerName ? Customer::firstOrCreate(['name' => $customerName])->id : null,
+                    'order_no' => $text($it['order_no'] ?? null), 'spec' => $text($it['spec'] ?? null),
+                    'material_code' => $text($it['material_code'] ?? null), 'batch_no' => $text($it['batch_no'] ?? null),
+                    'dia' => $it['dia'], 'thickness_mm' => $it['thickness_mm'], 'length_mm' => $it['length_mm'],
+                    'ok_qty' => (int) $it['ok_qty'], 'ng_qty' => (int) ($it['ng_qty'] ?? 0),
+                    'note' => $text($it['note'] ?? null),
+                ]);
+            }
+
+            $this->log($isNew, $report, $before, $report->snapshot());
+
+            return $report;
         });
     }
 
@@ -647,7 +769,9 @@ class KaruFormService
      *
      * $withArea = false untuk Form Packing / Repair (areanya Eksisting / Ekspansi, bukan area mesin).
      *
-     * @return array{form_date: string, shift: int, area_id?: ?int, by_substitute: bool, substitute_for_id: ?int}
+     * Nama operator wajib (menggantikan isian "Menggantikan karu" yang lama; substitute_for_id form lama tetap disimpan).
+     *
+     * @return array{form_date: string, shift: int, area_id?: ?int, by_substitute: bool, substitute_for_id: ?int, operator_name: string}
      */
     private function validateHeader(Request $request, ?Model $form, bool $withArea = true): array
     {
@@ -662,7 +786,9 @@ class KaruFormService
             'shift' => ['required', 'integer', Rule::in(array_keys(config('production.karu_shifts')))],
             ...($withArea ? ['area_id' => [$substituteAccount ? 'required' : 'nullable', 'integer', 'exists:areas,id']] : []),
             'substitute_for_id' => ['nullable', 'integer', Rule::notIn([$owner->id]), Rule::exists('users', 'id')->where('role', 'karu')],
+            'operator_name' => ['required', 'string', 'max:100'],
         ], [
+            'operator_name.required' => 'Nama operator wajib diisi.',
             'form_date.before_or_equal' => 'Tanggal tidak boleh melebihi hari ini.',
             'form_date.after_or_equal' => 'Tanggal paling lama '.config('production.karu_backdate_days').' hari ke belakang ('.Carbon::parse($minDate)->format('d/m/Y').').',
             'form_date.date_format' => 'Format tanggal tidak valid.',
@@ -672,6 +798,7 @@ class KaruFormService
         ], $this->attributes());
 
         $d['substitute_for_id'] ??= null;
+        $d['operator_name'] = trim($d['operator_name']);
         $d['by_substitute'] = $substituteAccount || $d['substitute_for_id'] !== null;
 
         return $d;
@@ -725,12 +852,40 @@ class KaruFormService
         }
     }
 
-    /** Foto lama dilepas dulu (file tetap disimpan), lalu yang masih dipakai ditempel ke baris baru. */
-    private function detachOld($childIds, string $type): void
+    /**
+     * Foto lama dilepas dulu, lalu yang masih dipakai ditempel ke baris baru.
+     *
+     * @return array<int, int> id foto yang dilepas
+     */
+    private function detachOld($childIds, string $type): array
     {
-        if ($childIds->isNotEmpty()) {
-            Attachment::where('attachable_type', $type)->whereIn('attachable_id', $childIds)->update(['attachable_type' => null, 'attachable_id' => null, 'purpose' => null]);
+        if ($childIds->isEmpty()) {
+            return [];
         }
+        $query = Attachment::where('attachable_type', $type)->whereIn('attachable_id', $childIds);
+        $ids = (clone $query)->pluck('id')->all();
+        $query->update(['attachable_type' => null, 'attachable_id' => null, 'purpose' => null]);
+
+        return $ids;
+    }
+
+    /**
+     * Saat form diubah: foto yang dibuang / diganti karu (dilepas & tidak ditempel lagi) dihapus beserta filenya,
+     * supaya foto lama tidak menumpuk. File baru dihapus setelah transaksi berhasil.
+     *
+     * @param  array<int, int>  $releasedIds
+     */
+    private function purgeRemoved(array $releasedIds): void
+    {
+        if (! $releasedIds) {
+            return;
+        }
+        $removed = Attachment::whereIn('id', $releasedIds)->whereNull('attachable_id')->get(['id', 'path']);
+        if ($removed->isEmpty()) {
+            return;
+        }
+        Attachment::whereIn('id', $removed->pluck('id'))->delete();
+        DB::afterCommit(fn () => Storage::disk('local')->delete($removed->pluck('path')->filter()->all()));
     }
 
     private function attach(array $ids, string $type, int $id, ?string $purpose = null): void
@@ -799,7 +954,7 @@ class KaruFormService
     private function attributes(): array
     {
         return [
-            'form_date' => 'Tanggal', 'shift' => 'Shift', 'area_id' => 'Area', 'substitute_for_id' => 'Menggantikan',
+            'form_date' => 'Tanggal', 'shift' => 'Shift', 'area_id' => 'Area', 'substitute_for_id' => 'Menggantikan', 'operator_name' => 'Nama operator',
             'items.*.machine_id' => 'Mesin', 'items.*.order_no' => 'No. PRO', 'checks.*.machine_id' => 'Mesin', 'items.*.machine_type' => 'Jenis mesin',
             'items.*.working_minutes' => 'Waktu kerja', 'items.*.cutting_minutes' => 'Cutting time',
             'items.*.std_output' => 'Std output', 'items.*.act_output' => 'Act output', 'items.*.ok_qty' => 'Hasil OK',

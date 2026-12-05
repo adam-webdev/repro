@@ -12,6 +12,7 @@ use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PackingFormController;
 use App\Http\Controllers\ProductionFormController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\RepairReportController;
 use App\Http\Controllers\ReportController;
 use Illuminate\Support\Facades\Route;
 
@@ -67,6 +68,8 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/evaluasi/{form}/export', [EvaluationFormController::class, 'export'])->name('forms.evaluation.export')->withTrashed();
         Route::get('/forms/packing/{kind}/hari/{date}/export/{area?}', [PackingFormController::class, 'sheetExport'])->whereIn('area', ['eksisting', 'ekspansi'])->name('forms.packing.sheet-export');
         Route::get('/forms/packing/form/{form}/export', [PackingFormController::class, 'export'])->name('forms.packing.export')->withTrashed();
+        Route::get('/forms/repair/hari/{date}/export', [RepairReportController::class, 'dayExport'])->name('forms.repair.day-export');
+        Route::get('/forms/repair/{report}/export', [RepairReportController::class, 'export'])->name('forms.repair.export')->withTrashed();
     });
 
     // Form Karu: Karu mengisi; Supervisor melihat
@@ -78,6 +81,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/evaluasi/hari/{date}', [EvaluationFormController::class, 'day'])->name('forms.evaluation.day');
         Route::get('/forms/evaluasi/hari/{date}/{area}', [EvaluationFormController::class, 'area'])->name('forms.evaluation.area');
         Route::get('/forms/packing/{kind}/hari/{date}/{area?}', [PackingFormController::class, 'sheet'])->whereIn('area', ['eksisting', 'ekspansi'])->name('forms.packing.sheet');
+        Route::get('/forms/repair/hari/{date}', [RepairReportController::class, 'day'])->name('forms.repair.day');
         Route::get('/attachments/{attachment}', [AttachmentController::class, 'show'])->name('attachments.show');
     });
     Route::middleware('role:karu')->group(function () {
@@ -103,12 +107,20 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::delete('/forms/packing/form/{form}', [PackingFormController::class, 'destroy'])->name('forms.packing.destroy');
         Route::delete('/forms/packing/cek/{check}', [PackingFormController::class, 'destroyCheck'])->name('forms.packing.check.destroy');
 
+        // Laporan Hasil Sortir / Rework / Repair (QCC/QM/29), kartu "Repair" di Form Rekapan
+        Route::get('/forms/repair/create', [RepairReportController::class, 'create'])->name('forms.repair.create');
+        Route::post('/forms/repair', [RepairReportController::class, 'store'])->name('forms.repair.store');
+        Route::get('/forms/repair/{report}/edit', [RepairReportController::class, 'edit'])->name('forms.repair.edit');
+        Route::put('/forms/repair/{report}', [RepairReportController::class, 'update'])->name('forms.repair.update');
+        Route::delete('/forms/repair/{report}', [RepairReportController::class, 'destroy'])->name('forms.repair.destroy');
+
         Route::post('/attachments', [AttachmentController::class, 'store'])->name('attachments.store');
     });
     Route::middleware('role:karu,produksi')->group(function () {
         Route::get('/forms/produksi/{form}', [ProductionFormController::class, 'show'])->name('forms.production.show')->withTrashed();
         Route::get('/forms/evaluasi/{form}', [EvaluationFormController::class, 'show'])->name('forms.evaluation.show')->withTrashed();
         Route::get('/forms/packing/form/{form}', [PackingFormController::class, 'show'])->name('forms.packing.show')->withTrashed();
+        Route::get('/forms/repair/{report}', [RepairReportController::class, 'show'])->name('forms.repair.show')->withTrashed();
     });
 
     // Admin Master

@@ -62,7 +62,7 @@
                         <th>Shift</th>
                         @if ($isAdmin)<th>Karu</th>@endif
                         <th>Mesin · PRO</th>
-                        <th class="num">Hasil OK</th><th class="num">Set up</th><th class="num">Bongkar + DT</th><th class="text-center">DT</th><th class="num">Foto</th>
+                        <th class="num">Hasil OK</th><th class="num">Set up</th><th class="num">Bongkar + DT</th><th class="text-center">DT</th><th class="text-center">Cutting time</th><th class="num">Foto</th>
                         @if ($isAdmin)<th>Diinput</th><th>Terakhir diedit</th>@endif
                         <th></th>
                     </tr></thead>
@@ -85,12 +85,13 @@
                             @if ($isAdmin)<td>{{ $form->user?->name }}@if ($sub = $form->substituteLabel())<span class="block text-[11.5px]" style="color:var(--muted)">{{ $sub }}</span>@endif</td>@endif
                             <td class="!whitespace-normal min-w-[180px] max-w-[320px]">
                                 <span title="{{ $pros->join(', ') }}">{{ $pros->take(3)->join(', ') }}{{ $pros->count() > 3 ? ' +'.($pros->count() - 3) : '' }}</span>
-                                <span class="block text-[11.5px]" style="color:var(--muted)">{{ $form->items->count() }} PRO</span>
+                                <span class="block text-[11.5px]" style="color:var(--muted)">{{ $form->items->count() }} PRO{{ $form->operator_name ? ' · Operator: '.$form->operator_name : '' }}</span>
                             </td>
                             <td class="num">{{ $n($form->items->sum('ok_qty')) }}</td>
                             <td class="num">{{ $su ? $n($su).' mnt' : '–' }}</td>
                             <td class="num">{{ $dt ? $n($dt).' mnt' : '–' }}</td>
-                            <td class="text-center"><span class="dt-box dt-{{ \App\Models\ProductionForm::dtLevel($dtOnly) }}">{{ $n($dtOnly) }} mnt</span></td>
+                            <td class="text-center"><span class="chip {{ \App\Models\ProductionForm::LEVEL_CHIPS[\App\Models\ProductionForm::dtLevel($dtOnly)] }}">{{ $n($dtOnly) }} mnt</span></td>
+                            <td class="text-center">@if (($ct = $form->cuttingTimePercent()) !== null)<span class="chip {{ \App\Models\ProductionForm::LEVEL_CHIPS[\App\Models\ProductionForm::cuttingLevel($ct)] }}">{{ number_format($ct, 1, ',', '.') }}%</span>@else<span style="color:var(--muted)">–</span>@endif</td>
                             <td class="num">{{ $photos ?: '–' }}</td>
                             @if ($isAdmin)
                                 <td><span class="block">{{ $form->creator?->name ?? $form->user?->name }}</span><span class="text-[11.5px]" style="color:var(--muted)">{{ $form->created_at->format('d/m/Y H:i') }}</span></td>

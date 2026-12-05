@@ -36,6 +36,15 @@ class FormOption extends Model
         return static::where('group', 'jig')->whereIn('label', self::JIG_WITH_SIZE)->pluck('id')->map(fn ($id) => (int) $id)->all();
     }
 
+    /** Opsi jig "Tanpa JIG": tidak boleh digabung dengan jig lain. */
+    public const NO_JIG = 'Tanpa JIG';
+
+    /** Id opsi jig "Tanpa JIG" (null jika belum ada). */
+    public static function noJigId(): ?int
+    {
+        return static::where('group', 'jig')->whereNull('machine_type')->where('label', self::NO_JIG)->value('id');
+    }
+
     /** Id opsi kontrol kepatuhan "Pengecekan visual pipa" (null jika belum ada). $group = compliance | packing_compliance | repair_compliance. */
     public static function visualPipeId(string $group = 'compliance'): ?int
     {

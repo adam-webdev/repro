@@ -16,7 +16,7 @@
         </div>
     </template>
     <label class="tick">
-        <input type="checkbox" x-model="c.jig_other_on">
+        <input type="checkbox" x-model="c.jig_other_on" @change="if (c.jig_other_on) c.jig_ids = c.jig_ids.filter(x => !isNoJig(x))">
         <span>Lainnya</span>
     </label>
     <input class="input !h-9 !text-[14px]" x-show="c.jig_other_on" x-model="c.jig_other" placeholder="Tulis jig…" maxlength="150" aria-label="Jig lainnya">

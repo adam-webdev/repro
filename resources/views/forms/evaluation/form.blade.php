@@ -28,7 +28,7 @@
             <div>
                 <div class="card-title">Detail pengecekan</div>
                 <div class="card-sub">Satu baris = satu jam cek / mesin. Centang yang sesuai, sama seperti di lembar kertas.</div>
-                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. Foto opsional, kecuali <b>Pengecekan visual pipa</b> dicentang (wajib foto atau link gambar). Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
+                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional. Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
             </div>
         </div>
 

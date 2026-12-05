@@ -1,10 +1,16 @@
 <x-layouts.app title="Form Daily Supervisor">
-<div class="space-y-4 max-w-5xl">
-    <div class="flex flex-wrap items-center gap-3">
+<div class="space-y-4 max-w-5xl" x-data="liveClock">
+    <div class="flex flex-wrap items-center gap-3 sm:gap-4">
         <a href="{{ route('forms.evaluation.index') }}" class="btn"><x-icon name="arrow-left" :size="16" />Daftar tanggal</a>
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0">
             <div class="text-[12px]" style="color:var(--muted)">Form Daily Supervisor · pilih area</div>
             <div class="text-[18px] font-semibold">{{ $date->translatedFormat('l, d F Y') }}</div>
+        </div>
+        <span class="hidden sm:block self-stretch border-l" style="border-color:var(--border-strong)" aria-hidden="true"></span>
+        <div class="clock-pill">
+            <x-icon name="clock" :size="22" />
+            <span>Running Jam :</span>
+            <span class="time-val" x-text="now">{{ now('Asia/Jakarta')->format('H:i:s') }}</span>
         </div>
     </div>
 
@@ -24,7 +30,7 @@
                     @else
                         <span class="chip chip-muted">Belum ada pengecekan</span>
                     @endif
-                    <span class="text-[12.5px] font-medium inline-flex items-center gap-1 mt-1" style="color:var(--ink-2)">Lihat detail <x-icon name="chevron-right" :size="15" /></span>
+                    @include('forms.evaluation._card_times', ['last' => $card['last']])
                 </a>
                 @if ($canCreate && $card['key'] !== \App\Http\Controllers\EvaluationFormController::NO_AREA)
                     <a href="{{ route('forms.evaluation.create', ['date' => $date->toDateString(), 'area_id' => $card['key']]) }}"
@@ -49,7 +55,7 @@
                     @else
                         <span class="chip chip-muted">Belum ada pengecekan</span>
                     @endif
-                    <span class="text-[12.5px] font-medium inline-flex items-center gap-1 mt-1" style="color:var(--ink-2)">Lihat detail <x-icon name="chevron-right" :size="15" /></span>
+                    @include('forms.evaluation._card_times', ['last' => $pc['last']])
                 </a>
                 @if ($canCreate)
                     <a href="{{ route('forms.packing.create', [$pc['kind'], 'date' => $date->toDateString()]) }}"

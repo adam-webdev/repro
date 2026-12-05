@@ -84,10 +84,16 @@ class EvaluationFormController extends Controller
             'shifts' => $g->pluck('shift')->unique()->sort()->values()->all(),
         ]);
 
+        $last = DB::table('evaluation_forms as f')
+            ->join('evaluation_checks as c', 'c.evaluation_form_id', '=', 'f.id')
+            ->whereNull('f.deleted_at')->whereDate('f.form_date', $date)->whereNotNull('c.check_time')
+            ->get(['f.area_id', 'f.shift', 'c.check_time'])
+            ->groupBy(fn ($r) => $r->area_id ?? 0)->map(fn (Collection $g) => self::latestCheckTime($g));
+
         $cards = Area::orderBy('name')->get(['id', 'name'])
-            ->map(fn (Area $a) => ['key' => (string) $a->id, 'name' => $a->name, 'stat' => $stats->get($a->id)]);
+            ->map(fn (Area $a) => ['key' => (string) $a->id, 'name' => $a->name, 'stat' => $stats->get($a->id), 'last' => $last->get($a->id)]);
         if ($stats->has(0)) {
-            $cards->push(['key' => self::NO_AREA, 'name' => 'Tanpa area', 'stat' => $stats->get(0)]);
+            $cards->push(['key' => self::NO_AREA, 'name' => 'Tanpa area', 'stat' => $stats->get(0), 'last' => $last->get(0)]);
         }
 
         // Packing & Repair: jumlah pengecekan per area packing (Eksisting / Ekspansi)
@@ -96,6 +102,11 @@ class EvaluationFormController extends Controller
             ->whereNull('f.deleted_at')->whereDate('f.form_date', $date)
             ->selectRaw('f.kind, COUNT(c.id) checks, GROUP_CONCAT(DISTINCT f.shift) shifts')
             ->groupBy('f.kind')->get()->keyBy('kind');
+        $packingLast = DB::table('packing_forms as f')
+            ->join('packing_checks as c', 'c.packing_form_id', '=', 'f.id')
+            ->whereNull('f.deleted_at')->whereDate('f.form_date', $date)->whereNotNull('c.check_time')
+            ->get(['f.kind', 'f.shift', 'c.check_time'])
+            ->groupBy('kind')->map(fn (Collection $g) => self::latestCheckTime($g));
 
         return view('forms.evaluation.day', [
             'date' => Carbon::parse($date),
@@ -104,6 +115,7 @@ class EvaluationFormController extends Controller
                 'kind' => $kind, 'name' => $name, 'icon' => $kind === 'repair' ? 'wrench' : 'package',
                 'checks' => (int) ($packing[$kind]->checks ?? 0),
                 'shifts' => collect(explode(',', (string) ($packing[$kind]->shifts ?? '')))->filter()->sort()->values()->all(),
+                'last' => $packingLast->get($kind),
             ])->values(),
             'canCreate' => $request->user()->hasRole('karu'),
         ]);
@@ -122,6 +134,7 @@ class EvaluationFormController extends Controller
             'areaKey' => $area,
             'checks' => $checks,
             'forms' => $checks->pluck('form')->unique('id')->sortBy([['shift', 'asc'], ['id', 'asc']])->values(),
+            'lastCheck' => self::latestCheckTime($checks->map(fn (EvaluationCheck $c) => (object) ['shift' => $c->form->shift, 'check_time' => $c->check_time])),
             'canCreate' => $request->user()->hasRole('karu'),
         ]);
     }
@@ -198,6 +211,7 @@ class EvaluationFormController extends Controller
                 'shift' => $form->shift,
                 'area_id' => $form->area_id,
                 'substitute_for_id' => $form->substitute_for_id,
+                'operator_name' => $form->operator_name,
                 'checks' => $form->checks->map(fn ($c) => [
                     'id' => $c->id, 'check_time' => $c->check_time ? substr($c->check_time, 0, 5) : '',
                     'machine_id' => $c->machine_id, 'customer' => $c->customer?->name, 'dimension' => $c->dimension,
@@ -289,6 +303,23 @@ class EvaluationFormController extends Controller
                 return sprintf('%d-%05d-%08d-%04d', $c->form->shift, $time, $c->evaluation_form_id, $c->seq);
             })
             ->values();
+    }
+
+    /**
+     * Jam cek paling akhir (HH:MM) dari baris {shift, check_time}: shift terbesar, lalu jam terbesar
+     * dengan jam sebelum 07:00 dianggap lewat tengah malam. Null bila belum ada jam cek.
+     *
+     * @param  Collection<int, object{shift: int|string, check_time: ?string}>  $rows
+     */
+    public static function latestCheckTime(Collection $rows): ?string
+    {
+        $latest = $rows->filter(fn ($r) => $r->check_time)->sortBy(function ($r) {
+            $time = self::minutes($r->check_time);
+
+            return sprintf('%d-%05d', $r->shift, $time < self::DAY_START ? $time + 1440 : $time);
+        })->last();
+
+        return $latest ? substr($latest->check_time, 0, 5) : null;
     }
 
     private static function minutes(string $time): int

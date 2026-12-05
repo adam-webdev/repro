@@ -8,7 +8,7 @@
             <span x-text="o.label"></span>
         </label>
     </template>
-    <label class="tick">
+    <label class="tick{{ $g === 'visual' ? ' tick-ng' : '' }}">
         <input type="checkbox" :checked="c.{{ $g }}_option_id === 'other'" @change="c.{{ $g }}_option_id = $event.target.checked ? 'other' : ''">
         <span>Lainnya</span>
     </label>

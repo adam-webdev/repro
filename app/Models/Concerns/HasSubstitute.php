@@ -5,7 +5,7 @@ namespace App\Models\Concerns;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
-/** Form karu yang bisa diisi oleh karu pengganti (kolom by_substitute & substitute_for_id). */
+/** Form karu: nama operator dan (data lama) karu pengganti (kolom operator_name, by_substitute & substitute_for_id). */
 trait HasSubstitute
 {
     public function substituteFor(): BelongsTo
@@ -31,9 +31,10 @@ trait HasSubstitute
         return ($label = $this->substituteLabel()) ? $name.' ('.$label.')' : $name;
     }
 
-    /** Baris snapshot audit trail untuk keterangan pengganti. */
+    /** Baris snapshot audit trail untuk nama operator dan keterangan pengganti (form lama). */
     protected function substituteSnapshot(): array
     {
-        return $this->by_substitute ? ['Karu pengganti' => $this->substituteFor?->name ?? 'Ya'] : [];
+        return ($this->operator_name ? ['Nama operator' => $this->operator_name] : [])
+            + ($this->by_substitute ? ['Karu pengganti' => $this->substituteFor?->name ?? 'Ya'] : []);
     }
 }

@@ -7,6 +7,7 @@ use App\Models\Area;
 use App\Models\FormOption;
 use App\Models\Machine;
 use App\Models\ProductionForm;
+use App\Models\RepairReport;
 use App\Models\User;
 use App\Services\Export\SafeRow;
 use App\Services\KaruFormService;
@@ -60,11 +61,23 @@ class ProductionFormController extends Controller
     public function day(Request $request, string $date): View
     {
         $date = $this->parseDate($date);
+        $user = $request->user();
+        // kartu Repair: Laporan Hasil Sortir / Rework / Repair (karu hanya laporannya sendiri, seperti Form Rekapan)
+        $repairs = RepairReport::whereDate('form_date', $date)
+            ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
+            ->withSum('items', 'ok_qty')->withSum('items', 'ng_qty')->get(['id', 'shift', 'created_at']);
 
         return view('forms.production.day', [
             'date' => Carbon::parse($date),
             'cards' => $this->areaCards($request, $date),
-            'canCreate' => $request->user()->hasRole('karu'),
+            'repair' => [
+                'reports' => $repairs->count(),
+                'shifts' => $repairs->pluck('shift')->unique()->sort()->values()->all(),
+                'ok' => (int) $repairs->sum('items_sum_ok_qty'),
+                'ng' => (int) $repairs->sum('items_sum_ng_qty'),
+                'last' => $repairs->max('created_at')?->format('H:i'),
+            ],
+            'canCreate' => $user->hasRole('karu'),
         ]);
     }
 
@@ -172,6 +185,7 @@ class ProductionFormController extends Controller
                 'shift' => $form->shift,
                 'area_id' => $form->area_id,
                 'substitute_for_id' => $form->substitute_for_id,
+                'operator_name' => $form->operator_name,
                 'items' => $form->items->map(fn ($it) => [
                     'machine_type' => $it->machine_type, 'machine_id' => $it->machine_id, 'order_no' => $it->order_no, 'dimension' => $it->dimension,
                     'planned_start' => $it->planned_start ? substr($it->planned_start, 0, 5) : '', 'planned_qty' => $it->planned_qty,
@@ -239,12 +253,12 @@ class ProductionFormController extends Controller
     /**
      * Kartu per area pada satu tanggal (seperti Form Daily Supervisor): jumlah form, karu, shift & total DT.
      *
-     * @return Collection<int, array{key: string, name: string, forms: int, karus: int, shifts: array<int, int>, dt: int}>
+     * @return Collection<int, array{key: string, name: string, forms: int, karus: int, shifts: array<int, int>, dt: int, last: ?string}>
      */
     private function areaCards(Request $request, string $date): Collection
     {
         [$query] = $this->filtered($request, $date, false);
-        $rows = $query->select(['production_forms.id', 'production_forms.area_id', 'production_forms.user_id', 'production_forms.shift'])
+        $rows = $query->select(['production_forms.id', 'production_forms.area_id', 'production_forms.user_id', 'production_forms.shift', 'production_forms.created_at'])
             ->addSelect(['dt_minutes' => ProductionForm::dtMinutesQuery()])
             ->get()
             ->groupBy(fn ($f) => $f->area_id ?? self::NO_AREA);
@@ -258,6 +272,8 @@ class ProductionFormController extends Controller
                 'karus' => $forms->pluck('user_id')->unique()->count(),
                 'shifts' => $forms->pluck('shift')->unique()->sort()->values()->all(),
                 'dt' => (int) $forms->sum('dt_minutes'),
+                // terakhir pengecekan = jam (WIB) form rekapan terakhir diinput di area ini
+                'last' => $forms->max('created_at')?->format('H:i'),
             ];
         };
 

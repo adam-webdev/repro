@@ -131,16 +131,24 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     .chip-crit { color: var(--ink); }
     .chip-muted { background: var(--surface-2); border-color: transparent; }
 
-    /* kotak DT (menit downtime): hijau / kuning / merah sesuai config production.dt_levels; latar jelas, tulisan versi gelap warnanya */
-    .dt-box { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; height: 24px; padding: 0 8px;
-        border-radius: 6px; font-size: 12px; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
-        color: var(--dt-fg, var(--ink)); background: var(--dt-bg, var(--surface-2)); border: 1px solid var(--dt-bd, var(--border)); }
-    .dt-good { --dt-bg: #b5da8a; --dt-bd: #7fb24a; --dt-fg: #2c4d10; }
-    .dt-warn { --dt-bg: #f6d36a; --dt-bd: #d8ad2c; --dt-fg: #5e4300; }
-    .dt-crit { --dt-bg: #f2a08a; --dt-bd: #d2664a; --dt-fg: #6e1d0c; }
-    [data-theme="dark"] .dt-good { --dt-bg: #3b5a1f; --dt-bd: #5f8a32; --dt-fg: #d4efb2; }
-    [data-theme="dark"] .dt-warn { --dt-bg: #6b5210; --dt-bd: #a07e1c; --dt-fg: #fbe5a0; }
-    [data-theme="dark"] .dt-crit { --dt-bg: #6e2a1b; --dt-bd: #a5472f; --dt-fg: #fcc9bb; }
+    /* running jam & terakhir pengecekan (kartu area dan detail form karu); angka biru tabular supaya tidak bergeser tiap detik */
+    .time-strip { display: grid; grid-template-columns: auto auto; justify-content: space-evenly; width: 100%; margin-top: 6px; padding: 10px 4px;
+        border-radius: 10px; background: var(--surface-2); text-align: left; }
+    .time-strip > .time-item { padding: 0 6px; gap: 6px; }
+    .time-strip > .time-item + .time-item { border-left: 1px solid var(--border-strong); }
+    .time-item { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+    .time-item > svg { margin-top: 1px; color: var(--ink-2); }
+    .time-label { font-size: 11.5px; color: var(--ink-2); line-height: 1.3; white-space: nowrap; }
+    .time-val { font-size: 17px; font-weight: 700; color: var(--st-info); line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .time-box { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface); }
+    .time-box > svg { color: var(--ink-2); }
+    .time-box .time-val { font-size: 20px; }
+    .time-box-live { border-color: var(--st-info); }
+    .clock-pill { display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 16px; border-radius: 10px;
+        border: 1px solid var(--st-info); background: rgba(42, 120, 214, 0.08); font-size: 15px; font-weight: 600; }
+    .clock-pill .time-val { font-size: 20px; }
+    [data-theme="dark"] .clock-pill { background: rgba(75, 149, 234, 0.12); }
+
 
     /* pesan: kartu netral + ikon status */
     .alert { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-radius: 10px; font-size: 13.5px;

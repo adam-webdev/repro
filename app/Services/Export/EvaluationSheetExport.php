@@ -142,7 +142,7 @@ class EvaluationSheetExport
         if ($c->check_time) {
             [$h, $m] = array_map('intval', explode(':', $c->check_time));
             $ws->setCellValue("A{$r}", ($h * 60 + $m) / 1440); // jam Excel = pecahan hari
-            // Visual OK = centang hijau, NG = silang merah di samping jam
+            // Visual OK = centang hijau; NG, Perlu tindak lanjut & Lainnya = silang merah di samping jam
             $ws->getStyle("A{$r}")->getNumberFormat()->setFormatCode(match ($c->visualStatus()) {
                 'ok' => 'hh:mm" ✓"',
                 'ng' => 'hh:mm" ✗"',
