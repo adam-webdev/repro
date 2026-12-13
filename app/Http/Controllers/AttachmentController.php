@@ -5,8 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Attachment;
 use App\Models\EvaluationCheck;
 use App\Models\PackingCheck;
+use App\Models\RepairReport;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 
 /**
  * Foto bukti. Diunggah langsung saat dipilih (sudah diperkecil di HP), lalu ditautkan
@@ -21,7 +21,8 @@ class AttachmentController extends Controller
             'file.max' => 'Ukuran foto maksimal 8 MB.',
         ]);
         $file = $request->file('file');
-        $path = $file->store('evidence/'.now()->format('Y/m'), 'local');
+        $path = Attachment::disk()->putFile('evidence/'.now()->format('Y/m'), $file);
+        abort_unless($path, 503, 'Foto gagal disimpan, coba lagi.');
 
         $a = Attachment::create([
             'user_id' => $request->user()->id,
@@ -38,12 +39,15 @@ class AttachmentController extends Controller
     {
         $user = $request->user();
         // Karu: foto miliknya sendiri, foto form miliknya, atau foto Form Daily Supervisor / Packing / Repair (lembar digabung semua karu).
+        // Foto MP Laporan Repair (Form Rekapan) hanya untuk karu pembuat laporan.
         if ($user->role === 'karu' && $attachment->user_id !== $user->id) {
             $parent = $attachment->attachable;
-            abort_unless($parent instanceof EvaluationCheck || $parent instanceof PackingCheck || $parent?->form?->user_id === $user->id, 403);
+            $ownsParent = $parent instanceof RepairReport ? $parent->user_id === $user->id : $parent?->form?->user_id === $user->id;
+            abort_unless($parent instanceof EvaluationCheck || $parent instanceof PackingCheck || $ownsParent, 403);
         }
-        abort_unless(Storage::disk('local')->exists($attachment->path), 404);
+        $disk = $attachment->storedOn();
+        abort_unless($disk, 404);
 
-        return Storage::disk('local')->response($attachment->path, null, ['Cache-Control' => 'private, max-age=604800']);
+        return $disk->response($attachment->path, null, ['Cache-Control' => 'private, max-age=604800']);
     }
 }

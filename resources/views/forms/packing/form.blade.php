@@ -8,6 +8,7 @@
         'action' => $form ? route('forms.packing.update', $form) : route('forms.packing.store', $kind),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
+        'scheduleUrl' => route('schedules.search'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
     ];
@@ -70,8 +71,8 @@
                         </label>
                     @endif
                     <div class="block min-w-0">
-                        <span class="label">Customer *</span>
-                        @include('forms._customer_search', ['model' => 'c.customer', 'error' => '`checks.${i}.customer`'])
+                        <span class="label">Customer * <span class="font-normal" style="color:var(--muted)">(cari PRO / customer)</span></span>
+                        @include('forms._schedule_search', ['target' => 'c', 'display' => 'c.customer', 'empty' => 'Cari No. PRO / customer', 'error' => '`checks.${i}.customer`', 'manual' => 'customer', 'closed' => true])
                         <span class="field-err" x-text="err(`checks.${i}.customer`)"></span>
                     </div>
                     <label class="block min-w-0">

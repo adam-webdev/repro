@@ -11,8 +11,12 @@ use App\Models\FormOption;
 use App\Models\Machine;
 use App\Models\PackingCheck;
 use App\Models\PackingForm;
+use App\Models\PackingVerification;
+use App\Models\PackingVerificationItem;
 use App\Models\ProductionForm;
+use App\Models\ProductionSchedule;
 use App\Models\RepairReport;
+use App\Models\ScheduleProStatus;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -68,6 +72,7 @@ class KaruFormService
             'visualPipeId' => FormOption::visualPipeId(),
             'jigSizeIds' => FormOption::jigSizeIds(),
             'noJigId' => FormOption::noJigId(),
+            'csMtm' => CsMtmSheet::config(),
         ];
     }
 
@@ -111,13 +116,15 @@ class KaruFormService
 
         // aturan lanjutan: "Lainnya" wajib diketik; opsi harus sesuai jenis (Set Up / DT & jenis mesin)
         $valid = FormOption::get(['id', 'group', 'machine_type'])->keyBy('id');
-        $errors = $this->duplicateProductionErrors($d, $form, $machines);
+        $errors = $this->duplicateProductionErrors($d, $form, $machines) + $this->closedProErrors($d, $form);
         foreach ($d['items'] as $i => $it) {
             if (($it['cutting_minutes'] ?? 0) > ($it['working_minutes'] ?? PHP_INT_MAX)) {
                 $errors["items.$i.cutting_minutes"] = 'Cutting time tidak boleh lebih besar dari waktu kerja.';
-            } elseif (($used = self::problemMinutes($it)) > ($spare = (int) $it['working_minutes'] - (int) $it['cutting_minutes'])) {
-                $errors["items.$i.problem_minutes"] = "Total menit Set Up + Bongkar + Downtime ({$used} mnt) melebihi sisa waktu kerja − cutting time ({$spare} mnt). "
-                    .'Kurangi menit salah satunya.';
+            } elseif (($used = self::problemMinutes($it)) !== ($spare = (int) $it['working_minutes'] - (int) $it['cutting_minutes'])) {
+                // selisih waktu kerja − cutting time harus habis dijelaskan oleh Set Up + Bongkar + Downtime (tidak kurang, tidak lebih)
+                $errors["items.$i.problem_minutes"] = $used > $spare
+                    ? "Total menit Set Up + Bongkar + Downtime ({$used} mnt) melebihi selisih waktu kerja − cutting time ({$spare} mnt). Kurangi menit salah satunya."
+                    : "Total menit Set Up + Bongkar + Downtime baru {$used} dari {$spare} mnt (waktu kerja − cutting time). Isi sisa ".($spare - $used).' mnt lagi.';
             }
             if (($it['second_grade_qty'] ?? 0) > 0 && blank($it['reject_reason'] ?? null)) {
                 $errors["items.$i.reject_reason"] = 'Keterangan reject wajib diisi karena ada reject.';
@@ -184,6 +191,31 @@ class KaruFormService
     }
 
     /**
+     * PRO yang sudah ditutup supervisor (Selesai / Cancel) tidak bisa ditambahkan ke Form Rekapan (baris lama di form yang diedit tetap boleh).
+     * Hasil OK tidak dibatasi sisa planning: produksi boleh lebih (bahan dihabiskan, kelebihannya masuk stok).
+     *
+     * @param  array<string, mixed>  $d
+     * @return array<string, string>
+     */
+    private function closedProErrors(array $d, ?ProductionForm $form): array
+    {
+        $rows = collect($d['items'])->map(fn ($it, $i) => ['i' => $i, 'pro' => trim($it['order_no'])])->groupBy('pro');
+        $closed = ScheduleProStatus::whereIn('order_no', $rows->keys()->map(fn ($o) => (string) $o))->pluck('status', 'order_no');
+        $previous = $form ? $form->items()->pluck('order_no')->map(fn ($o) => (string) $o)->flip() : collect();
+
+        $errors = [];
+        foreach ($rows as $pro => $lines) {
+            if (isset($closed[$pro]) && ! $previous->has((string) $pro)) {
+                foreach ($lines as $line) {
+                    $errors["items.{$line['i']}.order_no"] = "PRO $pro sudah ".(ScheduleProStatus::CLOSED[$closed[$pro]] ?? 'ditutup').'. Minta supervisor buka lagi status PRO-nya bila memang masih produksi.';
+                }
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
      * Cegah input dobel: mesin + No. PRO yang sama tidak boleh muncul dua kali dalam satu form,
      * dan tidak boleh sudah ada di form rekapan lain (yang belum dihapus) pada tanggal & shift yang sama.
      *
@@ -230,48 +262,97 @@ class KaruFormService
         // tetap opsional supaya data lama tidak hilang saat diedit. Jam cek wajib (di form terisi jam sekarang WIB, bisa diubah).
         $this->normalizeDecimals($request);
         $twoDecimals = 'regex:/^-?\d+(\.\d{1,2})?$/';
-        $dec = ['required', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
+        // D1–D4, Tebal, Tinggi IB & P1 wajib untuk mesin biasa ($measureRules); mesin EXSW memakai check sheet CS MTM
+        $dec = ['nullable', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
         // panjang: P1 wajib (kecuali data lama yang masih memakai satu kolom panjang), P2 & P3 opsional
         $length = ['nullable', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
-        $d = $this->validateHeader($request, $form) + $request->validate([
-            'checks' => 'required|array|min:1|max:40',
-            'checks.*.id' => 'nullable|integer',
-            'checks.*.check_time' => 'required|date_format:H:i',
-            'checks.*.machine_id' => 'required|integer|exists:machines,id',
-            'checks.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
-            'checks.*.dimension' => 'required|string|max:60',
-            'checks.*.planned_start' => 'nullable|date_format:H:i',
-            'checks.*.od_mm' => 'nullable|numeric|min:0|max:100000', 'checks.*.d1' => $dec, 'checks.*.d2' => $dec, 'checks.*.d3' => $dec, 'checks.*.d4' => $dec,
-            'checks.*.thickness_mm' => $dec,
-            'checks.*.ib_height_mm' => ['required', 'numeric', 'min:-100000', 'max:100000', $twoDecimals], // Tinggi IB boleh minus
-            'checks.*.p1' => ['required_without:checks.*.length_mm', ...$length], 'checks.*.p2' => $length, 'checks.*.p3' => $length,
-            'checks.*.length_mm' => 'nullable|numeric|min:0|max:100000',
-            'checks.*.jig_option_ids' => 'nullable|array|max:20',
-            'checks.*.jig_option_ids.*' => 'integer|exists:form_options,id',
-            'checks.*.jig_sizes' => 'nullable|array|max:20',
-            'checks.*.jig_sizes.*' => 'nullable|string|max:40',
-            'checks.*.jig_other' => 'nullable|string|max:150',
-            'checks.*.visual_option_id' => 'nullable|integer|exists:form_options,id',
-            'checks.*.visual_other' => 'nullable|string|max:150',
-            'checks.*.compliance_option_ids' => 'nullable|array|max:20',
-            'checks.*.compliance_option_ids.*' => 'integer|exists:form_options,id',
-            'checks.*.compliance_other' => 'nullable|string|max:150',
-            'checks.*.actual_cutting' => 'required|integer|min:0|max:10000000',
-            'checks.*.planned_qty' => 'nullable|integer|min:0|max:10000000',
-            'checks.*.problem' => 'required|string|max:2000',
-            'checks.*.attachments' => 'nullable|array|max:20',
-            'checks.*.attachments.*' => 'integer',
-            'checks.*.pipe_attachments' => 'nullable|array|max:20',
-            'checks.*.pipe_attachments.*' => 'integer',
-            'checks.*.pipe_photo_url' => 'nullable|url|max:500',
-        ], $this->messages(), $this->attributes());
+        $header = $this->validateHeader($request, $form);
+        $raw = is_array($request->input('checks')) ? array_filter($request->input('checks'), 'is_array') : [];
+        $rawCodes = Machine::whereIn('id', collect($raw)->pluck('machine_id')->filter(fn ($id) => is_numeric($id)))->pluck('code', 'id');
+        $measureRules = [];
+        $sheetErrors = [];
+        foreach ($raw as $i => $c) {
+            if (CsMtmSheet::appliesTo($rawCodes[$c['machine_id'] ?? 0] ?? null)) {
+                $sheetErrors += CsMtmSheet::errors($c['check_sheet'] ?? null, "checks.$i.check_sheet");
+            } else {
+                foreach (['d1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm'] as $key) {
+                    $measureRules["checks.$i.$key"] = 'required';
+                }
+                // P1 wajib, kecuali data lama yang masih memakai satu kolom panjang
+                $measureRules["checks.$i.p1"] = "required_without:checks.$i.length_mm";
+                // actual cutting & problem hanya untuk mesin biasa (baris EXSW tidak menampilkannya)
+                $measureRules["checks.$i.actual_cutting"] = 'required';
+                $measureRules["checks.$i.problem"] = 'required';
+            }
+        }
+        try {
+            // aturan per baris ditaruh di depan: kalau di belakang, aturan wildcard checks.*.p1 dkk. tertimpa
+            $d = $header + $request->validate($measureRules + [
+                'checks' => 'required|array|min:1|max:40',
+                'checks.*.id' => 'nullable|integer',
+                'checks.*.check_time' => 'required|date_format:H:i',
+                'checks.*.machine_id' => 'required|integer|exists:machines,id',
+                'checks.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
+                'checks.*.dimension' => 'required|string|max:60',
+                'checks.*.planned_start' => 'nullable|date_format:H:i',
+                'checks.*.od_mm' => 'nullable|numeric|min:0|max:100000', 'checks.*.d1' => $dec, 'checks.*.d2' => $dec, 'checks.*.d3' => $dec, 'checks.*.d4' => $dec,
+                'checks.*.thickness_mm' => $dec,
+                'checks.*.ib_height_mm' => ['nullable', 'numeric', 'min:-100000', 'max:100000', $twoDecimals], // Tinggi IB boleh minus
+                'checks.*.p1' => $length, 'checks.*.p2' => $length, 'checks.*.p3' => $length,
+                'checks.*.check_sheet' => 'nullable|array',
+                'checks.*.length_mm' => 'nullable|numeric|min:0|max:100000',
+                'checks.*.jig_option_ids' => 'nullable|array|max:20',
+                'checks.*.jig_option_ids.*' => 'integer|exists:form_options,id',
+                'checks.*.jig_sizes' => 'nullable|array|max:20',
+                'checks.*.jig_sizes.*' => 'nullable|string|max:40',
+                'checks.*.jig_other' => 'nullable|string|max:150',
+                'checks.*.visual_option_id' => 'nullable|integer|exists:form_options,id',
+                'checks.*.visual_other' => 'nullable|string|max:150',
+                'checks.*.compliance_option_ids' => 'nullable|array|max:20',
+                'checks.*.compliance_option_ids.*' => 'integer|exists:form_options,id',
+                'checks.*.compliance_other' => 'nullable|string|max:150',
+                'checks.*.actual_cutting' => 'nullable|integer|min:0|max:10000000',
+                'checks.*.planned_qty' => 'nullable|integer|min:0|max:10000000',
+                'checks.*.problem' => 'nullable|string|max:2000',
+                'checks.*.attachments' => 'nullable|array|max:20',
+                'checks.*.attachments.*' => 'integer',
+                'checks.*.pipe_attachments' => 'nullable|array|max:20',
+                'checks.*.pipe_attachments.*' => 'integer',
+                'checks.*.pipe_photo_url' => 'nullable|url|max:500',
+            ], $this->messages(), $this->attributes());
+        } catch (ValidationException $e) {
+            // isian check sheet CS MTM ikut dilaporkan sekaligus dengan error lain
+            throw ValidationException::withMessages($e->errors() + $sheetErrors);
+        }
+        ksort($d['checks']); // aturan per baris di depan membuat urutan hasil validasi ikut berubah; kembalikan ke urutan form
 
         $groups = FormOption::pluck('group', 'id');
         $visualPipeId = FormOption::visualPipeId();
         $jigSizeIds = FormOption::jigSizeIds();
         $noJigId = FormOption::noJigId();
         $errors = [];
+        $machines = Machine::whereIn('id', collect($d['checks'])->pluck('machine_id'))->get(['id', 'code', 'area_id'])->keyBy('id');
+        $usesSheet = fn (array $c) => CsMtmSheet::appliesTo($machines[$c['machine_id']]->code ?? null);
+        // mesin di pengecekan lama yang tidak diganti tetap boleh walau beda area (data sebelum aturan area berlaku)
+        $oldMachines = $form ? $form->checks()->pluck('machine_id', 'id') : collect();
+        $areaId = $d['area_id'] ?? null;
         foreach ($d['checks'] as $i => $c) {
+            $machine = $machines[$c['machine_id']] ?? null;
+            $unchanged = isset($c['id']) && (int) ($oldMachines[(int) $c['id']] ?? 0) === (int) $c['machine_id'];
+            if ($areaId && $machine && (int) $machine->area_id !== (int) $areaId && ! $unchanged) {
+                $errors["checks.$i.machine_id"] = "Mesin {$machine->code} bukan mesin di area yang dipilih.";
+            }
+            if ($usesSheet($c)) {
+                // mesin EXSW: cukup jam, customer, size + check sheet CS MTM; jig, visual, kepatuhan, actual cutting, problem & foto tidak dipakai
+                $errors += CsMtmSheet::errors($c['check_sheet'] ?? null, "checks.$i.check_sheet");
+                $d['checks'][$i] = array_merge($c, [
+                    'jig_option_ids' => [], 'jig_sizes' => [], 'jig_other' => null, 'visual_option_id' => null, 'visual_other' => null,
+                    'compliance_option_ids' => [], 'compliance_other' => null, 'actual_cutting' => null, 'problem' => null,
+                    'attachments' => [], 'pipe_attachments' => [], 'pipe_photo_url' => null,
+                ]);
+
+                continue;
+            }
             $visualId = $c['visual_option_id'] ?? null;
             if ($visualId && ($groups[$visualId] ?? null) !== 'visual') {
                 $errors["checks.$i.visual_option_id"] = 'Pilihan tidak valid.';
@@ -319,7 +400,7 @@ class KaruFormService
 
         $before = $form?->snapshot();
 
-        return DB::transaction(function () use ($request, $form, $d, $before, $pipeOn, $jigSizeIds) {
+        return DB::transaction(function () use ($request, $form, $d, $before, $pipeOn, $jigSizeIds, $usesSheet) {
             $user = $request->user();
             $form ??= new EvaluationForm(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
@@ -337,7 +418,13 @@ class KaruFormService
             foreach (array_values($d['checks']) as $i => $c) {
                 $customerName = Customer::normalizeName($c['customer'] ?? null);
                 $check = $existing->get((int) ($c['id'] ?? 0)) ?? $form->checks()->make();
+                // mesin EXSW: hasil ukur ada di check sheet CS MTM, kolom D1–P3 dikosongkan; mesin lain: check sheet dikosongkan
+                $sheet = $usesSheet($c) ? CsMtmSheet::normalize($c['check_sheet']) : null;
+                if ($sheet) {
+                    $c = array_merge($c, array_fill_keys(['od_mm', 'd1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm', 'length_mm', 'p1', 'p2', 'p3'], null));
+                }
                 $check->fill([
+                    'check_sheet' => $sheet,
                     'seq' => $i + 1,
                     'check_time' => $c['check_time'],
                     'machine_id' => $c['machine_id'],
@@ -412,7 +499,7 @@ class KaruFormService
         $isRepair = $kind === 'repair';
         $twoDecimals = 'regex:/^-?\d+(\.\d{1,2})?$/';
         $dec = ['required', 'numeric', 'min:0.01', 'max:100000', $twoDecimals];
-        $d = $this->validateHeader($request, $form, false) + $request->validate([
+        $d = $this->validateHeader($request, $form, false, true) + $request->validate([
             'packing_area' => ['required', Rule::in(array_keys(PackingForm::AREAS))],
             'checks' => 'required|array|min:1|max:60',
             'checks.*.id' => 'nullable|integer',
@@ -537,7 +624,7 @@ class KaruFormService
             $form ??= new PackingForm(['kind' => $kind, 'user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $form->fill([
                 'form_date' => $d['form_date'], 'shift' => $d['shift'], 'packing_area' => $d['packing_area'],
-                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'batch' => $d['batch'], 'updated_by' => $user->id,
             ]);
             $isNew = ! $form->exists;
             $form->save();
@@ -597,8 +684,10 @@ class KaruFormService
     // ------------------------------------------------------------------ Laporan Sortir / Rework / Repair (QCC/QM/29)
 
     /**
-     * Simpan Laporan Hasil Sortir / Rework / Repair: kepala laporan (waktu kerja, jenis pekerjaan, NCR, asal barang)
-     * + baris pipa (customer, order, spec, kode material, batch, ukuran, OK / NG). Keterangan wajib bila ada NG.
+     * Simpan Laporan Hasil Sortir / Rework / Repair: kepala laporan (jenis pekerjaan boleh lebih dari satu, asal barang),
+     * satu atau lebih No. NCR masing-masing dengan waktu kerja (wajib) & uraian (opsional),
+     * + baris pipa (customer, kode material opsional, batch wajib, ukuran, OK / NG). Keterangan wajib bila ada NG.
+     * Foto laporan opsional (maks. 10).
      */
     public function saveRepairReport(Request $request, ?RepairReport $report = null): RepairReport
     {
@@ -618,37 +707,47 @@ class KaruFormService
 
         $dec = ['required', 'numeric', 'min:0.01', 'max:100000', 'regex:/^\d+(\.\d{1,2})?$/'];
         $code = ['nullable', 'string', 'max:60'];
+        $jobTypes = (array) $request->input('job_type');
         $d = $this->validateHeader($request, $report, false) + $request->validate([
-            'start_time' => 'required|date_format:H:i',
-            'end_time' => 'required|date_format:H:i|different:start_time',
-            'job_type' => ['required', Rule::in(array_keys(RepairReport::JOB_TYPES))],
-            'job_type_other' => 'required_if:job_type,lain|nullable|string|max:100',
-            'ncr_no' => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z0-9\/.\-\s]+$/'],
-            'description' => 'nullable|string|max:500',
+            'ncrs' => 'required|array|min:1|max:20',
+            'ncrs.*.ncr_no' => ['nullable', 'string', 'max:60', 'regex:/^[A-Za-z0-9\/.\-\s]+$/'],
+            'ncrs.*.start_time' => 'required|date_format:H:i',
+            'ncrs.*.end_time' => 'required|date_format:H:i|different:ncrs.*.start_time',
+            'ncrs.*.description' => 'nullable|string|max:500',
+            'job_type' => 'required|array|min:1|max:'.count(RepairReport::JOB_TYPES),
+            'job_type.*' => ['required', 'distinct', Rule::in(array_keys(RepairReport::JOB_TYPES))],
+            'job_type_other' => [Rule::requiredIf(in_array('lain', $jobTypes, true)), 'nullable', 'string', 'max:100'],
             'source' => ['required', Rule::in(array_keys(RepairReport::SOURCES))],
             'source_other' => 'required_if:source,lain|nullable|string|max:100',
             'items' => 'required|array|min:1|max:60',
             'items.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
-            'items.*.order_no' => $code, 'items.*.spec' => $code, 'items.*.material_code' => $code, 'items.*.batch_no' => $code,
+            // No. order terisi otomatis bila PRO dipilih dari schedule (tidak diketik karu)
+            'items.*.order_no' => ['nullable', 'string', 'max:30'], 'items.*.material_code' => $code,
+            'items.*.batch_no' => ['required', 'string', 'max:60'],
             'items.*.dia' => $dec, 'items.*.thickness_mm' => $dec, 'items.*.length_mm' => $dec,
             'items.*.ok_qty' => 'required|integer|min:0|max:10000000',
             'items.*.ng_qty' => 'nullable|integer|min:0|max:10000000',
             'items.*.note' => 'nullable|string|max:255',
+            'attachments' => 'nullable|array|max:10',
+            'attachments.*' => 'integer',
         ], [
             'items.required' => 'Tambahkan minimal satu baris pipa.',
-            'end_time.different' => 'Jam selesai tidak boleh sama dengan jam mulai.',
+            'attachments.max' => 'Foto laporan maksimal 10.',
+            'ncrs.required' => 'Isi minimal satu No. NCR / waktu kerja.',
+            'job_type.*.in' => 'Jenis pekerjaan tidak valid.',
+            'ncrs.*.end_time.different' => 'Jam selesai tidak boleh sama dengan jam mulai.',
             'job_type.required' => 'Pilih jenis pekerjaan.',
-            'job_type_other.required_if' => 'Tulis jenis pekerjaan lain-lain.',
+            'job_type_other.required' => 'Tulis jenis pekerjaan lain-lain.',
             'source.required' => 'Pilih asal barang (Dari).',
             'source_other.required_if' => 'Tulis asal barang lainnya.',
-            'ncr_no.regex' => 'No. NCR hanya boleh berisi huruf, angka, spasi, dan tanda - / .',
+            'ncrs.*.ncr_no.regex' => 'No. NCR hanya boleh berisi huruf, angka, spasi, dan tanda - / .',
             'items.*.customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
             'items.*.dia.min' => ':attribute harus lebih dari 0.',
             'items.*.thickness_mm.min' => ':attribute harus lebih dari 0.',
             'items.*.length_mm.min' => ':attribute harus lebih dari 0.',
         ] + $this->messages(), [
-            'start_time' => 'Jam mulai', 'end_time' => 'Jam selesai', 'ncr_no' => 'No. NCR', 'description' => 'Uraian pekerjaan',
-            'items.*.customer' => 'Customer', 'items.*.order_no' => 'No. order', 'items.*.spec' => 'Spec', 'items.*.material_code' => 'Kode material',
+            'ncrs.*.start_time' => 'Jam mulai', 'ncrs.*.end_time' => 'Jam selesai', 'ncrs.*.ncr_no' => 'No. NCR', 'ncrs.*.description' => 'Uraian pekerjaan', 'job_type' => 'Jenis pekerjaan',
+            'items.*.customer' => 'Customer', 'items.*.order_no' => 'No. order', 'items.*.material_code' => 'Kode material',
             'items.*.batch_no' => 'No. batch', 'items.*.dia' => 'Dia', 'items.*.thickness_mm' => 'Tebal', 'items.*.length_mm' => 'Panjang',
             'items.*.ok_qty' => 'Jumlah OK', 'items.*.ng_qty' => 'Jumlah NG', 'items.*.note' => 'Keterangan',
         ] + $this->attributes());
@@ -659,26 +758,51 @@ class KaruFormService
                 $errors["items.$i.note"] = 'Keterangan wajib diisi karena ada NG.';
             }
         }
+        // foto laporan (opsional): baru diunggah pengguna ini atau sudah menempel di laporan yang sama
+        $photoIds = collect($d['attachments'] ?? [])->unique()->values();
+        if ($photoIds->isNotEmpty()) {
+            $valid = Attachment::whereIn('id', $photoIds)->where(function ($q) use ($request, $report) {
+                $q->where(fn ($w) => $w->whereNull('attachable_id')->where('user_id', $request->user()->id))
+                    ->when($report?->exists, fn ($q) => $q->orWhere(fn ($w) => $w->where('attachable_type', 'repair_report')->where('attachable_id', $report->id)));
+            })->count();
+            if ($valid !== $photoIds->count()) {
+                $errors['attachments'] = 'Sebagian foto tidak valid. Muat ulang halaman lalu unggah ulang fotonya.';
+            }
+        }
         if ($errors) {
             throw ValidationException::withMessages($errors);
         }
 
         $before = $report?->snapshot();
 
-        return DB::transaction(function () use ($request, $report, $d, $before) {
+        return DB::transaction(function () use ($request, $report, $d, $before, $photoIds) {
             $user = $request->user();
             $report ??= new RepairReport(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
             $text = fn (?string $v) => filled($v) ? trim($v) : null;
             $report->fill([
                 'form_date' => $d['form_date'], 'shift' => $d['shift'],
-                'start_time' => $d['start_time'], 'end_time' => $d['end_time'],
-                'job_type' => $d['job_type'], 'job_type_other' => $d['job_type'] === 'lain' ? $text($d['job_type_other'] ?? null) : null,
-                'ncr_no' => $text($d['ncr_no'] ?? null), 'description' => $text($d['description'] ?? null),
+                // ringkasan waktu kerja untuk urutan daftar: mulai NCR pertama – selesai NCR terakhir
+                'start_time' => reset($d['ncrs'])['start_time'], 'end_time' => end($d['ncrs'])['end_time'],
+                'job_type' => implode(',', array_values(array_intersect(array_keys(RepairReport::JOB_TYPES), $d['job_type']))),
+                'job_type_other' => in_array('lain', $d['job_type'], true) ? $text($d['job_type_other'] ?? null) : null,
                 'source' => $d['source'], 'source_other' => $d['source'] === 'lain' ? $text($d['source_other'] ?? null) : null,
                 'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'operator_name' => $d['operator_name'], 'updated_by' => $user->id,
             ]);
             $isNew = ! $report->exists;
             $report->save();
+
+            $released = $isNew ? [] : $this->detachOld(collect([$report->id]), 'repair_report');
+            $this->attach($photoIds->all(), 'repair_report', $report->id, RepairReport::REPORT_PHOTO);
+            $this->purgeRemoved($released);
+
+            $report->ncrs()->delete();
+            foreach (array_values($d['ncrs']) as $i => $n) {
+                $report->ncrs()->create([
+                    'seq' => $i + 1, 'ncr_no' => $text($n['ncr_no'] ?? null),
+                    'start_time' => $n['start_time'], 'end_time' => $n['end_time'], 'description' => $text($n['description'] ?? null),
+                ]);
+            }
+            $report->unsetRelation('ncrs');
 
             // baris pipa disimpan ulang sesuai urutan isian (tidak punya foto / tautan, jadi aman dibuat ulang)
             $report->items()->delete();
@@ -687,7 +811,7 @@ class KaruFormService
                 $report->items()->create([
                     'seq' => $i + 1,
                     'customer_id' => $customerName ? Customer::firstOrCreate(['name' => $customerName])->id : null,
-                    'order_no' => $text($it['order_no'] ?? null), 'spec' => $text($it['spec'] ?? null),
+                    'order_no' => $text($it['order_no'] ?? null), 'spec' => null,
                     'material_code' => $text($it['material_code'] ?? null), 'batch_no' => $text($it['batch_no'] ?? null),
                     'dia' => $it['dia'], 'thickness_mm' => $it['thickness_mm'], 'length_mm' => $it['length_mm'],
                     'ok_qty' => (int) $it['ok_qty'], 'ng_qty' => (int) ($it['ng_qty'] ?? 0),
@@ -698,6 +822,138 @@ class KaruFormService
             $this->log($isNew, $report, $before, $report->snapshot());
 
             return $report;
+        });
+    }
+
+    /**
+     * Form Verifikasi Quantity Hasil Packing (PRD/PP/27). Satu baris = satu box.
+     * Qty tidak diketik: dihitung dari shaft A–E + unset + pinggir, supaya selalu cocok dengan susunannya.
+     */
+    public function savePackingVerification(Request $request, ?PackingVerification $form = null): PackingVerification
+    {
+        $items = $request->input('items');
+        if (is_array($items)) {
+            foreach ($items as $i => $it) {
+                foreach (['thickness_mm', 'length_mm'] as $k) {
+                    if (is_array($it) && is_string($it[$k] ?? null)) {
+                        $v = str_replace(',', '.', preg_replace('/\s+/', '', $it[$k]));
+                        $items[$i][$k] = $v === '' ? null : $v;
+                    }
+                }
+            }
+            $request->merge(['items' => $items]);
+        }
+
+        $dec = ['required', 'numeric', 'min:0.01', 'max:100000', 'regex:/^\d+(\.\d{1,2})?$/'];
+        $count = 'nullable|integer|min:0|max:1000000';
+        $max = PackingVerification::MAX_ITEMS;
+        $d = $this->validateHeader($request, $form, false, false, false) + $request->validate([
+            'items' => 'required|array|min:1|max:'.$max,
+            'items.*.customer' => ['required', 'string', 'max:150', "regex:/^[\pL\pN\s&.,()\/'\-]+$/u"],
+            'items.*.order_no' => ['nullable', 'string', 'regex:/^\d{1,20}$/'],
+            'items.*.material_code' => ['nullable', 'string', 'max:60'],
+            'items.*.dia' => ['required', 'string', 'max:20', fn ($attribute, $value, $fail) => ProductionSchedule::normalizeDiameter($value) ? null
+                : $fail('Dia harus angka (mis. 42,7) atau ukuran pipa kotak (mis. 40/20).')],
+            'items.*.thickness_mm' => $dec, 'items.*.length_mm' => $dec,
+            'items.*.rows' => 'required|integer|min:1|max:'.PackingVerificationItem::MAX_ROWS,
+            'items.*.columns' => ['required', 'string', 'max:15', fn ($attribute, $value, $fail) => PackingVerificationItem::normalizeColumns($value) ? null
+                : $fail('Column harus angka 1–'.PackingVerificationItem::MAX_COLUMNS.' atau dua angka berselang-seling, mis. 29/28.')],
+            ...collect(PackingVerificationItem::SHAFTS)->mapWithKeys(fn ($col) => ["items.*.$col" => $count])->all(),
+            'items.*.unset_qty' => $count, 'items.*.edge_qty' => $count,
+            'items.*.box_no' => ['required', 'string', 'max:30', 'regex:/^[A-Za-z0-9\/.\-\s]+$/'],
+            'items.*.operator' => ['required', 'string', 'max:150'],
+            'items.*.checker' => ['required', 'string', 'max:100'],
+            'items.*.attachments' => 'required|array|min:1|max:5',
+            'items.*.attachments.*' => 'integer',
+        ], [
+            'items.required' => 'Tambahkan minimal satu baris box.',
+            'items.max' => "Maksimal {$max} baris per form (satu lembar PRD/PP/27). Simpan form ini, lalu isi form baru untuk box berikutnya.",
+            'items.*.customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
+            'items.*.box_no.regex' => 'No. box hanya boleh berisi huruf, angka, spasi, dan tanda - / .',
+            'items.*.attachments.required' => 'Foto box wajib (kondisi packaging, label & susunan packing).',
+            'items.*.attachments.min' => 'Foto box wajib (kondisi packaging, label & susunan packing).',
+            'items.*.attachments.max' => 'Foto box maksimal 5 per baris.',
+            'items.*.rows.min' => 'Row minimal 1.',
+            'items.*.rows.max' => 'Row maksimal '.PackingVerificationItem::MAX_ROWS.'.',
+            'items.*.thickness_mm.min' => ':attribute harus lebih dari 0.',
+            'items.*.length_mm.min' => ':attribute harus lebih dari 0.',
+        ] + $this->messages(), [
+            'items.*.customer' => 'Customer', 'items.*.order_no' => 'No. PRO', 'items.*.material_code' => 'Kode material',
+            'items.*.dia' => 'Dia', 'items.*.thickness_mm' => 'Tebal', 'items.*.length_mm' => 'Panjang',
+            'items.*.rows' => 'Row', 'items.*.columns' => 'Column', 'items.*.unset_qty' => 'Unset', 'items.*.edge_qty' => 'Pinggir',
+            'items.*.box_no' => 'No. box', 'items.*.operator' => 'Operator', 'items.*.checker' => 'Checker',
+            ...collect(PackingVerificationItem::SHAFTS)->mapWithKeys(fn ($col, $label) => ["items.*.$col" => 'Shaft '.$label])->all(),
+        ] + $this->attributes());
+
+        // susunan: shaft diisi berurutan dari A, tiap shaft tidak melebihi row × column, unset = sisa shaft teratas (< 1 shaft)
+        $errors = [];
+        foreach ($d['items'] as $i => &$it) {
+            $it['columns'] = PackingVerificationItem::normalizeColumns($it['columns']);
+            $it['per_shaft'] = PackingVerificationItem::perShaft((int) $it['rows'], $it['columns']);
+            $gap = false;
+            foreach (PackingVerificationItem::SHAFTS as $label => $col) {
+                $v = $it[$col] ?? null;
+                if ($v === null || (int) $v === 0) {
+                    $it[$col] = null;
+                    $gap = true;
+                } elseif ($gap) {
+                    $errors["items.$i.$col"] ??= 'Shaft diisi berurutan mulai dari A (shaft sebelumnya masih kosong).';
+                } elseif ((int) $v > $it['per_shaft']) {
+                    $errors["items.$i.$col"] = "Shaft {$label} maksimal {$it['per_shaft']} pcs (row × column).";
+                }
+            }
+            if ($it['shaft_a'] === null) {
+                $errors["items.$i.shaft_a"] = 'Shaft A wajib diisi (jumlah pipa di shaft pertama).';
+            }
+            if ((int) ($it['unset_qty'] ?? 0) >= $it['per_shaft']) {
+                $errors["items.$i.unset_qty"] = "Unset harus kurang dari isi 1 shaft ({$it['per_shaft']} pcs). Bila sudah penuh, isi sebagai shaft berikutnya.";
+            }
+        }
+        unset($it);
+        $this->ensureAttachments($request, $d['items'], $form, $errors, 'items', 'packing_verification_item');
+        if ($errors) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        $before = $form?->snapshot();
+
+        return DB::transaction(function () use ($request, $form, $d, $before) {
+            $user = $request->user();
+            $form ??= new PackingVerification(['user_id' => $user->id, 'employee_id' => $user->employee_id, 'created_by' => $user->id]);
+            $form->fill([
+                'form_date' => $d['form_date'], 'shift' => $d['shift'],
+                'by_substitute' => $d['by_substitute'], 'substitute_for_id' => $d['substitute_for_id'], 'updated_by' => $user->id,
+            ]);
+            $isNew = ! $form->exists;
+            $form->save();
+
+            $released = $isNew ? [] : $this->detachOld($form->items()->pluck('id'), 'packing_verification_item');
+            $form->items()->delete();
+            $text = fn (?string $v) => filled($v) ? trim($v) : null;
+            foreach (array_values($d['items']) as $i => $it) {
+                $customerName = Customer::normalizeName($it['customer']);
+                $shafts = collect(PackingVerificationItem::SHAFTS)->mapWithKeys(fn ($col) => [$col => $it[$col] === null ? null : (int) $it[$col]])->all();
+                $unset = filled($it['unset_qty'] ?? null) ? (int) $it['unset_qty'] : null;
+                $edge = filled($it['edge_qty'] ?? null) ? (int) $it['edge_qty'] : null;
+                $item = $form->items()->create([
+                    'seq' => $i + 1,
+                    'customer_id' => Customer::firstOrCreate(['name' => $customerName])->id,
+                    'order_no' => $text($it['order_no'] ?? null), 'material_code' => $text($it['material_code'] ?? null),
+                    'dia' => ProductionSchedule::normalizeDiameter($it['dia']),
+                    'thickness_mm' => $it['thickness_mm'], 'length_mm' => $it['length_mm'],
+                    'rows' => (int) $it['rows'], 'columns' => $it['columns'], 'per_shaft' => $it['per_shaft'],
+                    ...$shafts, 'unset_qty' => $unset, 'edge_qty' => $edge,
+                    'qty' => array_sum($shafts) + (int) $unset + (int) $edge,
+                    'box_no' => trim($it['box_no']), 'operator' => trim($it['operator']), 'checker' => trim($it['checker']),
+                ]);
+                $this->attach(array_values(array_unique($it['attachments'])), 'packing_verification_item', $item->id);
+            }
+            $this->purgeRemoved($released);
+            $form->unsetRelation('items');
+
+            $this->log($isNew, $form, $before, $form->snapshot());
+
+            return $form;
         });
     }
 
@@ -770,10 +1026,12 @@ class KaruFormService
      * $withArea = false untuk Form Packing / Repair (areanya Eksisting / Ekspansi, bukan area mesin).
      *
      * Nama operator wajib (menggantikan isian "Menggantikan karu" yang lama; substitute_for_id form lama tetap disimpan).
+     * $withBatch = true untuk Form Packing / Repair: yang wajib diisi "Batch", bukan nama operator.
+     * $withPerson = false untuk Verifikasi Quantity Packing: operator & checker diisi per baris.
      *
-     * @return array{form_date: string, shift: int, area_id?: ?int, by_substitute: bool, substitute_for_id: ?int, operator_name: string}
+     * @return array{form_date: string, shift: int, area_id?: ?int, by_substitute: bool, substitute_for_id: ?int, operator_name?: string, batch?: string}
      */
-    private function validateHeader(Request $request, ?Model $form, bool $withArea = true): array
+    private function validateHeader(Request $request, ?Model $form, bool $withArea = true, bool $withBatch = false, bool $withPerson = true): array
     {
         $owner = $form?->user ?? $request->user();
         $substituteAccount = $owner->isSubstitute();
@@ -786,9 +1044,13 @@ class KaruFormService
             'shift' => ['required', 'integer', Rule::in(array_keys(config('production.karu_shifts')))],
             ...($withArea ? ['area_id' => [$substituteAccount ? 'required' : 'nullable', 'integer', 'exists:areas,id']] : []),
             'substitute_for_id' => ['nullable', 'integer', Rule::notIn([$owner->id]), Rule::exists('users', 'id')->where('role', 'karu')],
-            'operator_name' => ['required', 'string', 'max:100'],
+            ...(! $withPerson ? [] : ($withBatch
+                ? ['batch' => ['required', 'string', 'max:60', 'regex:/^[A-Za-z0-9\/.\-\s]+$/']]
+                : ['operator_name' => ['required', 'string', 'max:100']])),
         ], [
             'operator_name.required' => 'Nama operator wajib diisi.',
+            'batch.required' => 'Batch wajib diisi.',
+            'batch.regex' => 'Batch hanya boleh berisi huruf, angka, spasi, titik, garis miring (/) dan tanda minus (-).',
             'form_date.before_or_equal' => 'Tanggal tidak boleh melebihi hari ini.',
             'form_date.after_or_equal' => 'Tanggal paling lama '.config('production.karu_backdate_days').' hari ke belakang ('.Carbon::parse($minDate)->format('d/m/Y').').',
             'form_date.date_format' => 'Format tanggal tidak valid.',
@@ -798,7 +1060,10 @@ class KaruFormService
         ], $this->attributes());
 
         $d['substitute_for_id'] ??= null;
-        $d['operator_name'] = trim($d['operator_name']);
+        if ($withPerson) {
+            $field = $withBatch ? 'batch' : 'operator_name';
+            $d[$field] = trim($d[$field]);
+        }
         $d['by_substitute'] = $substituteAccount || $d['substitute_for_id'] !== null;
 
         return $d;
@@ -885,7 +1150,11 @@ class KaruFormService
             return;
         }
         Attachment::whereIn('id', $removed->pluck('id'))->delete();
-        DB::afterCommit(fn () => Storage::disk('local')->delete($removed->pluck('path')->filter()->all()));
+        DB::afterCommit(function () use ($removed): void {
+            $paths = $removed->pluck('path')->filter()->all();
+            Attachment::disk()->delete($paths);
+            Storage::disk('local')->delete($paths);
+        });
     }
 
     private function attach(array $ids, string $type, int $id, ?string $purpose = null): void
@@ -954,7 +1223,7 @@ class KaruFormService
     private function attributes(): array
     {
         return [
-            'form_date' => 'Tanggal', 'shift' => 'Shift', 'area_id' => 'Area', 'substitute_for_id' => 'Menggantikan', 'operator_name' => 'Nama operator',
+            'form_date' => 'Tanggal', 'shift' => 'Shift', 'area_id' => 'Area', 'substitute_for_id' => 'Menggantikan', 'operator_name' => 'Nama operator', 'batch' => 'Batch',
             'items.*.machine_id' => 'Mesin', 'items.*.order_no' => 'No. PRO', 'checks.*.machine_id' => 'Mesin', 'items.*.machine_type' => 'Jenis mesin',
             'items.*.working_minutes' => 'Waktu kerja', 'items.*.cutting_minutes' => 'Cutting time',
             'items.*.std_output' => 'Std output', 'items.*.act_output' => 'Act output', 'items.*.ok_qty' => 'Hasil OK',

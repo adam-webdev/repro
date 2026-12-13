@@ -5,14 +5,13 @@ namespace App\Services\Import;
 use App\Models\ActivityLog;
 use App\Models\Attachment;
 use App\Models\User;
+use App\Services\DatabaseBackup;
 use App\Services\SummaryBuilder;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
-use Throwable;
 
 /**
  * Kosongkan data hasil import Excel (untuk uji ulang import dari awal). Dipakai perintah
@@ -26,6 +25,8 @@ use Throwable;
  */
 class ProductionDataReset
 {
+    public function __construct(private DatabaseBackup $backups) {}
+
     /** Urutan aman terhadap foreign key: anak dulu. */
     public const IMPORT_TABLES = [
         'production_downtimes', 'production_defects', 'production_reports',
@@ -72,31 +73,10 @@ class ProductionDataReset
      */
     public function backup(): ?string
     {
-        $c = config('database.connections.'.config('database.default'));
-        if (($c['driver'] ?? null) !== 'mysql') {
-            return null;
-        }
-        $dir = storage_path('backups');
-        is_dir($dir) || mkdir($dir, 0775, true);
-        $file = $dir.DIRECTORY_SEPARATOR.$c['database'].'_sebelum-reset_'.now()->format('Ymd_His').'.sql';
+        $file = storage_path('backups'.DIRECTORY_SEPARATOR.config('database.connections.'.config('database.default').'.database')
+            .'_sebelum-reset_'.now()->format('Ymd_His').'.sql');
 
-        try {
-            $result = Process::env(['MYSQL_PWD' => (string) $c['password']])->timeout(600)->run([
-                config('production.mysqldump_path') ?: 'mysqldump', '--single-transaction', '--quick', '--no-tablespaces',
-                '-h', $c['host'], '-P', (string) $c['port'], '-u', $c['username'], '--result-file='.$file, $c['database'],
-            ]);
-        } catch (Throwable $e) {
-            // mis. aaPanel: proc_open ada di "Disabled functions" PHP
-            @unlink($file);
-            throw new RuntimeException('Backup gagal: server tidak mengizinkan menjalankan mysqldump ('.$e->getMessage().'). '
-                .'Hapus proc_open dari Disabled functions PHP di aaPanel.');
-        }
-        if (! $result->successful() || ! is_file($file) || filesize($file) === 0) {
-            @unlink($file);
-            throw new RuntimeException('Backup gagal: '.trim($result->errorOutput() ?: 'mysqldump tidak ditemukan (isi MYSQLDUMP_PATH di .env).'));
-        }
-
-        return $file;
+        return $this->backups->dump($file) ? $file : null;
     }
 
     /** @return array<string, int> */
@@ -121,8 +101,9 @@ class ProductionDataReset
         });
 
         Storage::disk('local')->deleteDirectory('imports');
-        foreach ($files as $path) {
-            Storage::disk('local')->delete($path);
+        if ($files) {
+            Attachment::disk()->delete($files);
+            Storage::disk('local')->delete($files);
         }
         SummaryBuilder::bumpCache();
 

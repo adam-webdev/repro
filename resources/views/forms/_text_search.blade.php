@@ -20,14 +20,14 @@
         pick(name) { {{ $model }} = String(name).trim(); this.open = false; } }"
      @click.outside="open = false" @keydown.escape.stop="open = false"
      @scroll.window.capture="open && !$refs.pop.contains($event.target) && place()" @resize.window="open && place()">
-    <button type="button" x-ref="btn" class="input flex items-center gap-2 text-left" @click="toggle()" aria-haspopup="listbox" :aria-expanded="open" aria-label="Pilih {{ $what }}"
+    <button type="button" x-ref="btn" class="input w-full flex items-center gap-2 text-left" @click="toggle()" aria-haspopup="listbox" :aria-expanded="open" aria-label="Pilih {{ $what }}"
             :class="err({{ $error }}) && 'is-invalid'" :data-error="err({{ $error }}) ? 1 : null" :title="err({{ $error }}) || {{ $model }}">
         <span class="flex-1 min-w-0 truncate" :style="!{{ $model }} && 'color:var(--muted)'" x-text="{{ $model }} || 'Pilih {{ $what }}'"></span>
         <x-icon name="search" :size="15" class="shrink-0" style="color:var(--muted)" />
     </button>
     <div x-show="open" x-cloak x-ref="pop" class="combo-pop" :style="pos">
         <div class="p-2 border-b" style="border-color:var(--border)">
-            <input x-ref="q" type="search" class="input" x-model="q" placeholder="{{ $allowNew ? 'Cari / ketik' : 'Cari' }} {{ $what }}…" aria-label="Cari {{ $what }}"
+            <input x-ref="q" type="search" class="input w-full" x-model="q" placeholder="{{ $allowNew ? 'Cari / ketik' : 'Cari' }} {{ $what }}…" aria-label="Cari {{ $what }}"
                    @keydown.enter.prevent="const first = searchLabels(list(), q)[0]; if (first) pick(first);@if ($allowNew) else if (q.trim()) pick(q)@endif">
         </div>
         <div class="combo-list" role="listbox" :style="`max-height:${listMax}px`">

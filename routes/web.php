@@ -10,10 +10,12 @@ use App\Http\Controllers\EvaluationFormController;
 use App\Http\Controllers\ImportController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PackingFormController;
+use App\Http\Controllers\PackingVerificationController;
 use App\Http\Controllers\ProductionFormController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\RepairReportController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ScheduleController;
 use Illuminate\Support\Facades\Route;
 
 // Form Packing / Repair: {kind} = packing | repair
@@ -32,6 +34,7 @@ Route::middleware(['auth', 'role'])->group(function () {
     Route::get('/dashboard/data', [DashboardController::class, 'data'])->name('dashboard.data');
     Route::get('/dashboard/downtime-detail', [DashboardController::class, 'downtimeDetail'])->name('dashboard.downtime-detail');
     Route::get('/dashboard/trend', [DashboardController::class, 'trend'])->name('dashboard.trend');
+    Route::get('/dashboard/kpi', [DashboardController::class, 'kpi'])->middleware('role:produksi')->name('dashboard.kpi');
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
     Route::put('/profile', [ProfileController::class, 'update'])->name('profile.update');
     Route::put('/profile/password', [ProfileController::class, 'password'])->name('profile.password');
@@ -55,6 +58,20 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/customers/{customer}', [CustomerController::class, 'show'])->name('customers.show');
     });
 
+    // Schedule produksi: dipantau Supervisor & Karu (karu juga mencari PRO di form); import / tambah / edit / hapus hanya Supervisor & Admin Master
+    Route::middleware('role:karu,produksi')->group(function () {
+        Route::get('/schedules', [ScheduleController::class, 'index'])->name('schedules.index');
+        Route::get('/schedules/search', [ScheduleController::class, 'search'])->name('schedules.search');
+    });
+    Route::middleware('role:produksi')->group(function () {
+        Route::get('/schedules/export', [ScheduleController::class, 'export'])->name('schedules.export');
+        Route::post('/schedules/import', [ScheduleController::class, 'import'])->name('schedules.import');
+        Route::post('/schedules', [ScheduleController::class, 'store'])->name('schedules.store');
+        Route::post('/schedules/status', [ScheduleController::class, 'status'])->name('schedules.status');
+        Route::put('/schedules/{schedule}', [ScheduleController::class, 'update'])->name('schedules.update');
+        Route::delete('/schedules/{schedule}', [ScheduleController::class, 'destroy'])->name('schedules.destroy');
+    });
+
     // Monitoring Karu (pindahan dari dashboard): Supervisor & Admin Master; Karu ikut melihat (tanpa export)
     Route::middleware('role:karu,produksi')->group(function () {
         Route::get('/forms/monitoring', [DashboardController::class, 'karu'])->name('forms.monitoring');
@@ -66,10 +83,14 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/produksi/export', [ProductionFormController::class, 'export'])->name('forms.production.export');
         Route::get('/forms/evaluasi/hari/{date}/{area}/export', [EvaluationFormController::class, 'areaExport'])->name('forms.evaluation.area-export');
         Route::get('/forms/evaluasi/{form}/export', [EvaluationFormController::class, 'export'])->name('forms.evaluation.export')->withTrashed();
+        Route::get('/forms/evaluasi/hari/{date}/{area}/export-cs', [EvaluationFormController::class, 'areaCsExport'])->name('forms.evaluation.area-cs-export');
+        Route::get('/forms/evaluasi/{form}/export-cs', [EvaluationFormController::class, 'csExport'])->name('forms.evaluation.cs-export')->withTrashed();
         Route::get('/forms/packing/{kind}/hari/{date}/export/{area?}', [PackingFormController::class, 'sheetExport'])->whereIn('area', ['eksisting', 'ekspansi'])->name('forms.packing.sheet-export');
         Route::get('/forms/packing/form/{form}/export', [PackingFormController::class, 'export'])->name('forms.packing.export')->withTrashed();
         Route::get('/forms/repair/hari/{date}/export', [RepairReportController::class, 'dayExport'])->name('forms.repair.day-export');
         Route::get('/forms/repair/{report}/export', [RepairReportController::class, 'export'])->name('forms.repair.export')->withTrashed();
+        Route::get('/forms/verifikasi-packing/hari/{date}/export', [PackingVerificationController::class, 'dayExport'])->name('forms.packing-verification.day-export');
+        Route::get('/forms/verifikasi-packing/{form}/export', [PackingVerificationController::class, 'export'])->name('forms.packing-verification.export')->withTrashed();
     });
 
     // Form Karu: Karu mengisi; Supervisor melihat
@@ -82,6 +103,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/evaluasi/hari/{date}/{area}', [EvaluationFormController::class, 'area'])->name('forms.evaluation.area');
         Route::get('/forms/packing/{kind}/hari/{date}/{area?}', [PackingFormController::class, 'sheet'])->whereIn('area', ['eksisting', 'ekspansi'])->name('forms.packing.sheet');
         Route::get('/forms/repair/hari/{date}', [RepairReportController::class, 'day'])->name('forms.repair.day');
+        Route::get('/forms/verifikasi-packing/hari/{date}', [PackingVerificationController::class, 'day'])->name('forms.packing-verification.day');
         Route::get('/attachments/{attachment}', [AttachmentController::class, 'show'])->name('attachments.show');
     });
     Route::middleware('role:karu')->group(function () {
@@ -114,6 +136,13 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::put('/forms/repair/{report}', [RepairReportController::class, 'update'])->name('forms.repair.update');
         Route::delete('/forms/repair/{report}', [RepairReportController::class, 'destroy'])->name('forms.repair.destroy');
 
+        // Verifikasi Quantity Hasil Packing (PRD/PP/27), kartu "Packing" di Form Rekapan
+        Route::get('/forms/verifikasi-packing/create', [PackingVerificationController::class, 'create'])->name('forms.packing-verification.create');
+        Route::post('/forms/verifikasi-packing', [PackingVerificationController::class, 'store'])->name('forms.packing-verification.store');
+        Route::get('/forms/verifikasi-packing/{form}/edit', [PackingVerificationController::class, 'edit'])->name('forms.packing-verification.edit');
+        Route::put('/forms/verifikasi-packing/{form}', [PackingVerificationController::class, 'update'])->name('forms.packing-verification.update');
+        Route::delete('/forms/verifikasi-packing/{form}', [PackingVerificationController::class, 'destroy'])->name('forms.packing-verification.destroy');
+
         Route::post('/attachments', [AttachmentController::class, 'store'])->name('attachments.store');
     });
     Route::middleware('role:karu,produksi')->group(function () {
@@ -121,6 +150,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/evaluasi/{form}', [EvaluationFormController::class, 'show'])->name('forms.evaluation.show')->withTrashed();
         Route::get('/forms/packing/form/{form}', [PackingFormController::class, 'show'])->name('forms.packing.show')->withTrashed();
         Route::get('/forms/repair/{report}', [RepairReportController::class, 'show'])->name('forms.repair.show')->withTrashed();
+        Route::get('/forms/verifikasi-packing/{form}', [PackingVerificationController::class, 'show'])->name('forms.packing-verification.show')->withTrashed();
     });
 
     // Admin Master

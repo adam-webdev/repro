@@ -4,6 +4,9 @@
         'endpoint' => route('dashboard.data'),
         'detailEndpoint' => route('dashboard.downtime-detail'),
         'trendEndpoint' => route('dashboard.trend'),
+        'kpiEndpoint' => auth()->user()->hasRole('produksi') ? route('dashboard.kpi') : null,
+        'karus' => $karus,
+        'processes' => $processes,
         'areas' => $areas,
         'canOpenForms' => auth()->user()->hasRole('karu', 'produksi'),
         'customerUrl' => auth()->user()->hasRole('produksi') ? route('customers.show', '__ID__') : null,
@@ -15,7 +18,7 @@
     @include('dashboard._filters')
 
     {{-- ===================== KPI ===================== --}}
-    <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+    <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
         <template x-for="k in kpis()" :key="k.key">
             <div class="card card-pad !py-4">
                 <div class="flex items-center justify-between gap-2">
@@ -29,6 +32,11 @@
                 <div class="mt-1 text-[12px] flex items-center gap-1" x-show="d && k.delta !== null">
                     <span :class="k.good ? 'delta-up' : 'delta-down'" x-text="k.deltaText"></span>
                     <span style="color:var(--muted)">vs periode lalu</span>
+                </div>
+                {{-- frekuensi (Downtime & Set Up), dibanding periode lalu --}}
+                <div class="mt-1 text-[12px] flex flex-wrap items-center gap-x-1" x-show="d && k.extra">
+                    <span class="font-medium" style="color:var(--ink-2)" x-text="k.extra?.text"></span>
+                    <span x-show="k.extra?.delta !== null && k.extra?.delta !== undefined" :class="k.extra?.good ? 'delta-up' : 'delta-down'" x-text="k.extra?.deltaText"></span>
                 </div>
                 <div class="mt-1 text-[12px]" style="color:var(--muted)" x-show="d && k.sub" x-text="k.sub"></div>
             </div>
@@ -49,7 +57,7 @@
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
             </div>
-                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · <b>klik batang</b> untuk lihat downtime mesin itu</div>
+                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · rincian downtime semua mesin terfilter ada di bawah, <b>klik batang</b> untuk rincian satu mesin</div>
             </div>
             <div class="text-right" x-show="d">
                 <div class="text-[11.5px]" style="color:var(--muted)">Rata-rata</div>
@@ -59,7 +67,7 @@
         <div id="ch-cutting-machine" class="mt-2 min-h-[340px] cursor-pointer"></div>
     </div>
 
-    @include('dashboard._downtime_detail', ['anchor' => 'machine'])
+    @include('dashboard._downtime_detail', ['anchor' => 'machine', 's' => 'dm'])
 
     {{-- ===================== HASIL & YIELD ===================== --}}
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
@@ -132,7 +140,7 @@
         </div>
     </div>
 
-    @include('dashboard._downtime_detail', ['anchor' => 'trend'])
+    @include('dashboard._downtime_detail', ['anchor' => 'trend', 's' => 'dt'])
 
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
         <div class="card card-pad">
@@ -140,13 +148,13 @@
             <x-info-tip>
                 <ul>
                     <li><b>Batang</b> = total jam per kolom DT, 10 terbesar</li>
-                    <li><b>% share</b> = jam kolom itu ÷ total jam downtime × 100</li>
-                    <li><b>% kumulatif</b> = jumlah share dari kolom terbesar sampai kolom itu</li>
+                    <li><b>% share</b> = jam kolom itu ÷ total jam <b>semua</b> kolom DT (bukan hanya 10 teratas) × 100</li>
+                    <li><b>kum (% kumulatif)</b> = jumlah share dari kolom terbesar sampai kolom itu</li>
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
             </div>
-            <div class="card-sub">Jam downtime · <b>klik batang</b> untuk lihat mesinnya</div>
+            <div class="card-sub">Jam downtime · % share · kum = % kumulatif · <b>klik batang</b> untuk lihat mesinnya</div>
             <div id="ch-downtime-pareto" class="mt-2 min-h-[340px] cursor-pointer"></div>
         </div>
         <div class="card card-pad">
@@ -154,18 +162,19 @@
             <x-info-tip>
                 <ul>
                     <li><b>Batang</b> = total pcs reject per jenis, 10 terbesar</li>
-                    <li><b>% share</b> = pcs jenis itu ÷ total pcs reject × 100</li>
+                    <li><b>% share</b> = pcs jenis itu ÷ total pcs reject <b>semua</b> jenis (bukan hanya 10 teratas) × 100</li>
+                    <li><b>kum (% kumulatif)</b> = jumlah share dari jenis terbesar sampai jenis itu</li>
                     <li>Kode mesin di ujung batang = mesin penyumbang reject terbanyak</li>
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
             </div>
-            <div class="card-sub">Jumlah pcs reject per jenis · nama mesin penyumbang di ujung batang</div>
+            <div class="card-sub">Jumlah pcs reject per jenis · % share · kum = % kumulatif · nama mesin penyumbang di ujung batang</div>
             <div id="ch-defect-pareto" class="mt-2 min-h-[340px]"></div>
         </div>
     </div>
 
-    @include('dashboard._downtime_detail', ['anchor' => 'pareto'])
+    @include('dashboard._downtime_detail', ['anchor' => 'pareto', 's' => 'dt'])
 
     {{-- ===================== NC / SHIFT / AREA ===================== --}}
     <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -292,6 +301,10 @@
             <div id="ch-customers" class="mt-2 min-h-[380px]" :class="cfg.customerUrl && 'cursor-pointer'"></div>
         </div>
     </div>
+
+    @if (auth()->user()->hasRole('produksi'))
+        @include('dashboard._kpi_repro')
+    @endif
 
 </div>
 </x-layouts.app>

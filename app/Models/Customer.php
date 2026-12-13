@@ -20,11 +20,11 @@ class Customer extends Model
         return static::orderBy('name')->pluck('name')->reject(fn ($n) => preg_match('/[<>]/', (string) $n))->values();
     }
 
-    /** "PT. RINNAI INDONESIA", " RINNAI INDONESIA" -> "RINNAI INDONESIA"; tag HTML & tanda < > dibuang (isian import / form). */
+    /** "PT. RINNAI INDONESIA", "PT.RINNAI INDONESIA", " RINNAI INDONESIA" -> "RINNAI INDONESIA"; tag HTML & tanda < > dibuang (isian import / form). */
     public static function normalizeName(?string $name): ?string
     {
         $n = strtoupper(trim(str_replace(['<', '>'], '', strip_tags((string) $name))));
-        $n = preg_replace('/^PT\.?\s+/', '', $n);
+        $n = preg_replace('/^PT(\.\s*|\s+)/', '', $n);
         $n = str_replace(['.', ','], '', $n);
         $n = preg_replace('/\s+TBK$/', '', $n);
         $n = trim(preg_replace('/\s+/', ' ', $n));

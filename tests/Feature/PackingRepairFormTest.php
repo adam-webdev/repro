@@ -70,7 +70,7 @@ class PackingRepairFormTest extends TestCase
             return $c;
         }, $checks);
 
-        return $header + ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'packing_area' => 'eksisting', 'checks' => $checks];
+        return $header + ['form_date' => now()->toDateString(), 'batch' => '5262801-00', 'shift' => 1, 'packing_area' => 'eksisting', 'checks' => $checks];
     }
 
     private function sheetFrom(TestResponse $response): Worksheet
@@ -130,6 +130,32 @@ class PackingRepairFormTest extends TestCase
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'eksisting']))->assertOk()->assertSee('408894');
         $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date, 'ekspansi']))->assertOk()->assertDontSee('408894')
             ->assertDontSee('09:15 WIB');
+    }
+
+    public function test_packing_and_repair_ask_for_batch_instead_of_operator_name(): void
+    {
+        $karu = $this->user('ka044');
+        $date = now()->toDateString();
+
+        $this->actingAs($karu)->get(route('forms.packing.create', ['repair', 'date' => $date]))->assertOk()
+            ->assertSee('Batch *')->assertDontSee('Nama operator *');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check()], ['batch' => ' ']))
+            ->assertStatus(422)->assertJsonValidationErrors(['batch' => 'Batch wajib diisi.'])->assertJsonMissingValidationErrors('operator_name');
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check()], ['batch' => '<b>1</b>']))
+            ->assertStatus(422)->assertJsonValidationErrors('batch');
+
+        $this->actingAs($karu)->postJson('/forms/packing/packing', $this->payload([$this->check()], ['batch' => ' 5262801-00 ']))->assertOk();
+        $form = PackingCheck::sole()->form;
+        $this->assertSame('5262801-00', $form->batch);
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date]))->assertOk()->assertSee('Batch: 5262801-00');
+        $this->actingAs($karu)->get(route('forms.packing.edit', $form))->assertOk()->assertSee('5262801-00');
+
+        // form lama yang terisi nama operator (sebelum ada Batch) tetap menampilkannya, dan tidak hilang saat diedit
+        $form->update(['operator_name' => 'Slamet']);
+        $this->actingAs($karu)->putJson(route('forms.packing.update', $form), $this->payload([$this->check()], ['batch' => '5262801-01']))->assertOk();
+        $this->assertSame(['5262801-01', 'Slamet'], [$form->fresh()->batch, $form->fresh()->operator_name]);
+        $this->actingAs($karu)->get(route('forms.packing.sheet', ['packing', $date]))->assertOk()
+            ->assertSee('Batch: 5262801-01')->assertSee('Operator: Slamet');
     }
 
     public function test_repair_allows_up_to_six_manpower_without_packaging_ib_or_ik_ps(): void

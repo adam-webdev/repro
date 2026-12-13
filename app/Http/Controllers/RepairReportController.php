@@ -34,7 +34,7 @@ class RepairReportController extends Controller
             'date' => Carbon::parse($date),
             'reports' => RepairReport::query()->whereDate('form_date', $date)
                 ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
-                ->with(['user', 'substituteFor', 'items.customer'])
+                ->with(['user', 'substituteFor', 'items.customer', 'ncrs'])
                 ->orderBy('shift')->orderBy('start_time')->orderBy('id')->get(),
             'canCreate' => $user->hasRole('karu'),
         ]);
@@ -52,7 +52,7 @@ class RepairReportController extends Controller
     public function dayExport(string $date, RepairReportExport $export): StreamedResponse
     {
         $date = $this->parseDate($date);
-        $reports = RepairReport::whereDate('form_date', $date)->with(['user', 'items.customer'])->orderBy('shift')->orderBy('start_time')->orderBy('id')->get();
+        $reports = RepairReport::whereDate('form_date', $date)->with(['user', 'items.customer', 'ncrs'])->orderBy('shift')->orderBy('start_time')->orderBy('id')->get();
         abort_if($reports->isEmpty(), 404, 'Belum ada laporan repair pada tanggal ini.');
 
         return $this->download($export->buildMany($reports), $export->dayFilename(Carbon::parse($date)));
@@ -78,7 +78,7 @@ class RepairReportController extends Controller
     public function show(Request $request, RepairReport $report): View
     {
         $this->authorizeView($request, $report);
-        $report->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer']);
+        $report->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer', 'attachments', 'ncrs']);
 
         return view('forms.repair.show', [
             'form' => $report,
@@ -91,7 +91,7 @@ class RepairReportController extends Controller
     public function edit(Request $request, RepairReport $report): View
     {
         abort_unless(KaruFormService::canEdit($request->user(), $report), 403, 'Hanya Karu pembuat laporan atau Admin Master yang bisa mengubah laporan ini.');
-        $report->load(['items.customer', 'user']);
+        $report->load(['items.customer', 'user', 'attachments', 'ncrs']);
         $dec = fn ($v) => $v !== null ? rtrim(rtrim(number_format((float) $v, 2, ',', ''), '0'), ',') : '';
 
         return view('forms.repair.form', [
@@ -102,13 +102,14 @@ class RepairReportController extends Controller
                 'shift' => $report->shift,
                 'substitute_for_id' => $report->substitute_for_id,
                 'operator_name' => $report->operator_name,
-                'start_time' => substr((string) $report->start_time, 0, 5),
-                'end_time' => substr((string) $report->end_time, 0, 5),
-                'job_type' => $report->job_type, 'job_type_other' => $report->job_type_other,
-                'ncr_no' => $report->ncr_no, 'description' => $report->description,
+                'photos' => $report->attachments->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
+                'ncrs' => $report->ncrs->map(fn ($n) => [
+                    'ncr_no' => $n->ncr_no, 'start_time' => substr((string) $n->start_time, 0, 5), 'end_time' => substr((string) $n->end_time, 0, 5), 'description' => $n->description,
+                ])->values(),
+                'job_type' => $report->jobTypes(), 'job_type_other' => $report->job_type_other,
                 'source' => $report->source, 'source_other' => $report->source_other,
                 'items' => $report->items->map(fn (RepairReportItem $it) => [
-                    'customer' => $it->customer?->name, 'order_no' => $it->order_no, 'spec' => $it->spec,
+                    'customer' => $it->customer?->name, 'order_no' => $it->order_no,
                     'material_code' => $it->material_code, 'batch_no' => $it->batch_no,
                     'dia' => $dec($it->dia), 'thickness_mm' => $dec($it->thickness_mm), 'length_mm' => $dec($it->length_mm),
                     'ok_qty' => $it->ok_qty, 'ng_qty' => $it->ng_qty ?: '', 'note' => $it->note,

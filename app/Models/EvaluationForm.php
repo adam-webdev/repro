@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasSubstitute;
+use App\Services\CsMtmSheet;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -82,6 +83,7 @@ class EvaluationForm extends Model
                 $p.'P1' => $c->p1 !== null ? (float) $c->p1 : null,
                 $p.'P2' => $c->p2 !== null ? (float) $c->p2 : null,
                 $p.'P3' => $c->p3 !== null ? (float) $c->p3 : null,
+                $p.'check sheet CS MTM' => CsMtmSheet::auditText($c->check_sheet),
                 $p.'JIG' => $c->jigText(),
                 $p.'visual' => FormOption::display($c->visual, $c->visual_other),
                 $p.'kepatuhan' => $c->complianceText(),

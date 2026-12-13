@@ -128,6 +128,7 @@ class ImportScenarioTest extends TestCase
         $this->assertSame(2, $this->active($this->d1, 2)->count());
         $this->assertSame(1700 + 2850 + 560, $this->summaryOk($this->d1, 1));
         $this->assertSame(65, (int) $this->active($this->d1, 1)->where('order_no', '450003')->value('downtime_minutes'));
+        $this->assertSame(20, (int) $this->active($this->d1, 1)->where('order_no', '450003')->value('setup_minutes'), 'hanya kolom kelompok Set Up (Seting Awal), tanpa Komponen Rusak');
         $this->assertSame(2, (int) DB::table('production_orders')->where('order_no', '450002')->value('report_count'));
         $this->assertSame(2, DB::table('production_defects')->count());
         $this->assertSame($this->produksi->id, (int) $this->active($this->d1, 1)->value('created_by'));

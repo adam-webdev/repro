@@ -7,12 +7,15 @@
         <div class="min-w-0 flex-1">
             <div class="text-[12px]" style="color:var(--muted)">{{ $kind }}</div>
             <div class="text-[18px] font-semibold mt-0.5">{{ $form->form_date->translatedFormat('l, d F Y') }} · Shift {{ $form->shift }}</div>
-            <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">{{ $areaLabel ?? ($form->area?->name ?? 'Semua area') }}{{ $form->operator_name ? ' · Operator: '.$form->operator_name : '' }}</div>
+            <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">{{ $areaLabel ?? ($form->area?->name ?? 'Semua area') }}{{ $form->operator_name ? ' · Operator: '.$form->operator_name : '' }}{{ $form->batch ? ' · Batch: '.$form->batch : '' }}</div>
         </div>
         <div class="flex flex-wrap gap-2" x-data>
             @if (isset($exportRoute) && auth()->user()->hasRole('produksi'))
                 <a href="{{ route($exportRoute, $form) }}" class="btn"><x-icon name="download" :size="16" />{{ $exportLabel ?? 'Export Excel' }}</a>
             @endif
+            @foreach (auth()->user()->hasRole('produksi') ? ($extraExports ?? []) : [] as [$extraUrl, $extraLabel])
+                <a href="{{ $extraUrl }}" class="btn"><x-icon name="download" :size="16" />{{ $extraLabel }}</a>
+            @endforeach
             @if ($canEdit)
                 <a href="{{ route($editRoute, $form) }}" class="btn">Edit</a>
                 <form method="POST" action="{{ route($deleteRoute, $form) }}" @submit="if (!confirm('Hapus form ini? Data tetap tersimpan di riwayat.')) $event.preventDefault()">

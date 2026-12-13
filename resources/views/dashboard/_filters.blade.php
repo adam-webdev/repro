@@ -49,6 +49,36 @@
                     @foreach ($areas as $a)<option value="{{ $a->id }}">{{ $a->name }}</option>@endforeach
                 </select>
             </div>
+            @isset($processes)
+            {{-- Proses: jenis mesin (Haven, Circle, ...), bisa pilih lebih dari satu; daftar Mesin ikut menyempit --}}
+            <div class="relative min-w-0" x-data="{ open: false, before: '' }"
+                 @click.outside="if (open) { open = false; if (before !== JSON.stringify(f.processes)) load() }">
+                <span class="label">Proses</span>
+                <button type="button" class="input w-full sm:w-[150px] flex items-center gap-2 text-left" :aria-expanded="open"
+                        @click="open = !open; if (open) { before = JSON.stringify(f.processes) } else if (before !== JSON.stringify(f.processes)) load()">
+                    <span class="flex-1 min-w-0 truncate" x-text="processLabel()"></span>
+                    <x-icon name="chevron-down" :size="15" style="color:var(--muted)" />
+                </button>
+                <div x-show="open" x-cloak class="combo-pop w-[min(240px,calc(100vw-32px))] !right-auto max-sm:fixed max-sm:!left-4 max-sm:!right-4 max-sm:!top-auto max-sm:bottom-4 max-sm:!w-auto">
+                    <div class="flex items-center justify-between px-3 pt-2 text-[12px]">
+                        <span style="color:var(--muted)" x-text="f.processes.length ? f.processes.length + ' proses dipilih' : 'Semua proses'"></span>
+                        <button type="button" class="font-medium underline underline-offset-2" x-show="f.processes.length" @click="f.processes = []">Kosongkan</button>
+                    </div>
+                    <div class="combo-list">
+                        @foreach ($processes as $p)
+                            <label class="tick !mx-0 !px-2">
+                                <input type="checkbox" :checked="f.processes.includes(@js($p['key']))" @change="toggleProcess(@js($p['key']))">
+                                <span class="flex-1">{{ $p['label'] }}</span>
+                                <span class="text-[11.5px]" style="color:var(--muted)">{{ implode(', ', $p['types']) }}</span>
+                            </label>
+                        @endforeach
+                    </div>
+                    <div class="p-2 border-t" style="border-color:var(--border)">
+                        <button type="button" class="btn btn-primary w-full" @click="open = false; if (before !== JSON.stringify(f.processes)) load()">Terapkan</button>
+                    </div>
+                </div>
+            </div>
+            @endisset
             {{-- Mesin: centang beberapa untuk dibandingkan; grafik & tabel hanya menampilkan mesin yang dicentang --}}
             <div class="relative min-w-0" x-data="{ open: false, q: '', before: '' }"
                  @click.outside="if (open) { open = false; if (before !== JSON.stringify(f.machine_ids)) load() }">

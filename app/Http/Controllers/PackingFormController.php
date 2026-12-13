@@ -121,7 +121,7 @@ class PackingFormController extends Controller
                 'shift' => $form->shift,
                 'packing_area' => $form->packing_area,
                 'substitute_for_id' => $form->substitute_for_id,
-                'operator_name' => $form->operator_name,
+                'batch' => $form->batch,
                 'checks' => $form->checks->map(fn (PackingCheck $c) => [
                     'id' => $c->id,
                     'check_time' => $c->check_time ? substr($c->check_time, 0, 5) : '',

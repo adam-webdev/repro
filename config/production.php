@@ -13,6 +13,13 @@ return [
     // Lokasi mysqldump untuk backup otomatis (php artisan produksi:reset). Kosong = cari di PATH.
     'mysqldump_path' => env('MYSQLDUMP_PATH', 'mysqldump'),
 
+    // Backup database terjadwal (php artisan db:backup). disk: local (storage/app/private/backups/db) atau r2_backup (bucket R2_BACKUP_BUCKET).
+    'backup' => [
+        'disk' => env('BACKUP_DISK', 'local'),
+        'every_hours' => (int) env('BACKUP_EVERY_HOURS', 6), // 24 = sekali sehari jam 00:00
+        'keep_days' => (int) env('BACKUP_KEEP_DAYS', 30),
+    ],
+
     // Monitoring Karu (Monitoring Daily): target bawaan jika kolom target di tabel mesin kosong.
     'monitoring' => [
         'target_efficiency' => (float) env('MONITORING_TARGET_EFFICIENCY', 85), // % Act/Std
@@ -31,16 +38,16 @@ return [
 
     // Master mesin (dari Sheet2): kode => [area, gedung]
     'machines' => [
-        'CUTC-503' => ['Area 02', 'Gd Eksisting'], 'CUTC-504' => ['Area 03', 'Gd Eksisting'],
-        'CUTC-508' => ['Area 03', 'Gd Eksisting'], 'CUTC-511' => ['Area 03', 'Gd Eksisting'],
-        'CUTC-513' => ['Area 02', 'Gd Eksisting'], 'CUTC-514' => ['Area 03', 'Gd Eksisting'],
+        'CUTC-503' => ['Area 02', 'Gd Eksisting'], 'CUTC-504' => ['Area 02', 'Gd Eksisting'],
+        'CUTC-508' => ['Area 02', 'Gd Eksisting'], 'CUTC-511' => ['Area 02', 'Gd Eksisting'],
+        'CUTC-513' => ['Area 02', 'Gd Eksisting'], 'CUTC-514' => ['Area 02', 'Gd Eksisting'],
         'CUTC-516' => ['Area 03', 'Gd Eksisting'], 'CUTC-517' => ['Area 02', 'Gd Eksisting'],
-        'CUTC-518' => ['Area 03', 'Gd Eksisting'], 'CUTC-521' => ['Area 03', 'Gd Ekspansi'],
+        'CUTC-518' => ['Area 02', 'Gd Eksisting'], 'CUTC-521' => ['Area 03', 'Gd Ekspansi'],
         'CUTC-522' => ['Area 03', 'Gd Ekspansi'], 'CUTC-525' => ['Area 03', 'Gd Ekspansi'],
         'CUTH-512' => ['Area 01', 'Gd Eksisting'], 'CUTL-501' => ['Area 01', 'Gd Eksisting'],
         'CUTL-502' => ['Area 01', 'Gd Eksisting'], 'CUTP-501' => ['Area 02', 'Gd Eksisting'],
         'CUTP-502' => ['Area 02', 'Gd Eksisting'], 'CUTP-503' => ['Area 01', 'Gd Eksisting'],
-        'CUTP-504' => ['Area 03', 'Gd Eksisting'], 'CUTP-505' => ['Area 03', 'Gd Eksisting'],
+        'CUTP-504' => ['Area 02', 'Gd Eksisting'], 'CUTP-505' => ['Area 02', 'Gd Eksisting'],
         'CUTP-506' => ['Area 03', 'Gd Ekspansi'], 'CUTP-507' => ['Area 03', 'Gd Ekspansi'],
         'CUTP-508' => ['Area 02', 'Gd Eksisting'], 'CUTP-509' => ['Area 03', 'Gd Ekspansi'],
         'CUTP-510' => ['Area 03', 'Gd Ekspansi'], 'CUTP-511' => ['Area 01', 'Gd Eksisting'],
@@ -176,6 +183,17 @@ return [
     | Opsi DT ditulis: label => key kolom DT di Excel (untuk dicocokkan dengan data import), null = tidak ada padanan.
     | Setiap dropdown otomatis punya opsi "Lainnya" (isi manual) di form.
     */
+    // Filter "Proses" dashboard: nama proses => jenis mesin (kolom machines.type = awalan kode mesin)
+    'processes' => [
+        'Haven' => ['CUTP'],
+        'Circle' => ['CUTC', 'CUTH', 'CUTS'],
+        'Laser' => ['CUTL'],
+        'Deburing' => ['DEB'],
+        'Brushing' => ['EBR'],
+        'Swaging' => ['EXSW'],
+        'Horizon' => ['HZS'],
+    ],
+
     'machine_types' => [
         'laser' => ['label' => 'Mesin Laser', 'prefixes' => ['CUTL']],
         'exs' => ['label' => 'Mesin EXS (EX Swaging)', 'prefixes' => ['EXSW']],

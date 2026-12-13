@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * Laporan Hasil Sortir / Rework / Repair (QCC/QM/29), kartu "Repair" di Form Rekapan.
- * job_type = sortir | rework | repair | lain; source ("Dari") = tubing | reprocessing | warehouse | customer | lain.
+ * job_type = satu atau lebih dari sortir | rework | repair | lain (dipisah koma); source ("Dari") = tubing | reprocessing | warehouse | customer | lain.
  */
 class RepairReport extends Model
 {
@@ -18,6 +18,9 @@ class RepairReport extends Model
 
     public const SOURCES = ['tubing' => 'Tubing', 'reprocessing' => 'Reprocessing', 'warehouse' => 'Warehouse', 'customer' => 'Customer', 'lain' => 'Lainnya'];
 
+    /** attachments.purpose untuk foto laporan (opsional), mis. foto lembar / hasil pekerjaan. */
+    public const REPORT_PHOTO = 'report';
+
     protected $guarded = [];
 
     protected $casts = ['form_date' => 'date', 'by_substitute' => 'boolean'];
@@ -25,6 +28,12 @@ class RepairReport extends Model
     public function items()
     {
         return $this->hasMany(RepairReportItem::class)->orderBy('seq');
+    }
+
+    /** Foto laporan (opsional). Foto MP sudah tidak dipakai; foto lama tetap tampil di sini. */
+    public function attachments()
+    {
+        return $this->morphMany(Attachment::class, 'attachable')->orderBy('id');
     }
 
     public function user()
@@ -47,10 +56,24 @@ class RepairReport extends Model
         return $this->belongsTo(User::class, 'updated_by')->withTrashed();
     }
 
-    /** Jenis pekerjaan, mis. "Repair" atau "Lain-lain: Buffing". */
+    /**
+     * Kunci jenis pekerjaan yang dicentang, urut sesuai JOB_TYPES.
+     *
+     * @return array<int, string>
+     */
+    public function jobTypes(): array
+    {
+        $keys = array_filter(array_map('trim', explode(',', (string) $this->job_type)));
+
+        return array_values(array_unique([...array_intersect(array_keys(self::JOB_TYPES), $keys), ...array_diff($keys, array_keys(self::JOB_TYPES))]));
+    }
+
+    /** Jenis pekerjaan, mis. "Sortir, Repair" atau "Lain-lain: Buffing". */
     public function jobTypeText(): string
     {
-        return $this->job_type === 'lain' ? trim('Lain-lain: '.$this->job_type_other, ': ') : (self::JOB_TYPES[$this->job_type] ?? (string) $this->job_type);
+        return collect($this->jobTypes())
+            ->map(fn (string $k) => $k === 'lain' ? trim('Lain-lain: '.$this->job_type_other, ': ') : (self::JOB_TYPES[$k] ?? $k))
+            ->join(', ');
     }
 
     /** Asal barang ("Dari"), mis. "Tubing" atau isian bebas untuk Lainnya. */
@@ -59,10 +82,22 @@ class RepairReport extends Model
         return $this->source === 'lain' ? ($this->source_other ?: 'Lainnya') : (self::SOURCES[$this->source] ?? (string) $this->source);
     }
 
-    /** Waktu kerja, mis. "18:00 – 22:00". */
+    /** No. NCR (bisa lebih dari satu), masing-masing dengan waktu kerja & uraian pekerjaan. */
+    public function ncrs()
+    {
+        return $this->hasMany(RepairReportNcr::class)->orderBy('seq');
+    }
+
+    /** Waktu kerja semua NCR, mis. "07:00 – 09:00, 10:00 – 12:00". */
     public function workTimeText(): string
     {
-        return substr((string) $this->start_time, 0, 5).' – '.substr((string) $this->end_time, 0, 5);
+        return $this->ncrs->map->workTimeText()->join(', ');
+    }
+
+    /** No. NCR yang diisi, mis. "156/NCR-SEF/XI/2026, 157/NCR-SEF/XI/2026"; kosong bila tidak ada. */
+    public function ncrText(): string
+    {
+        return $this->ncrs->pluck('ncr_no')->filter()->join(', ');
     }
 
     public function auditType(): string
@@ -77,23 +112,24 @@ class RepairReport extends Model
 
     public function snapshot(): array
     {
-        $this->load('items.customer');
+        $this->load(['items.customer', 'attachments', 'ncrs']);
         $out = [
             'Tanggal' => $this->form_date->format('d/m/Y'),
             'Shift' => $this->shift,
-            'Waktu kerja' => $this->workTimeText(),
             'Jenis pekerjaan' => $this->jobTypeText(),
-            'No. NCR' => $this->ncr_no,
-            'Uraian' => $this->description,
             'Dari' => $this->sourceText(),
+            'Foto laporan' => $this->attachments->count().' foto',
         ] + $this->substituteSnapshot();
+        foreach ($this->ncrs as $n) {
+            $p = 'NCR #'.$n->seq.' ';
+            $out += [$p.'No. NCR' => $n->ncr_no, $p.'waktu kerja' => $n->workTimeText(), $p.'uraian' => $n->description];
+        }
         $num = fn ($v) => $v !== null ? (float) $v : null;
         foreach ($this->items as $it) {
             $p = 'Baris #'.$it->seq.' ';
             $out += [
                 $p.'customer' => $it->customer?->name,
                 $p.'No. order' => $it->order_no,
-                $p.'spec' => $it->spec,
                 $p.'kode material' => $it->material_code,
                 $p.'No. batch' => $it->batch_no,
                 $p.'dia' => $num($it->dia),

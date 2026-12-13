@@ -10,7 +10,7 @@
     $editableIds = $forms->filter(fn ($f) => \App\Services\KaruFormService::canEdit(auth()->user(), $f))->map(fn ($f) => (string) $f->id)->values();
     $allProblems = $forms->flatMap->items->flatMap->problems;
 @endphp
-<div class="space-y-4">
+<div class="space-y-4" x-data="{ q: '', words() { return this.q.toLowerCase().split(/\s+/).filter(Boolean); }, hit(el) { return this.words().every(w => el.dataset.search.includes(w)); } }">
     <div class="card card-pad">
         <div class="flex flex-wrap items-start gap-3">
             <div class="min-w-0 flex-1">
@@ -22,6 +22,13 @@
                 </div>
             </div>
             <div class="flex flex-wrap gap-2">
+                @if ($forms->isNotEmpty())
+                    {{-- cari di daftar halaman ini: shift, karu, mesin, PRO, material, operator --}}
+                    <label class="relative block w-full sm:w-[220px]">
+                        <span class="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color:var(--muted)"><x-icon name="search" :size="16" /></span>
+                        <input type="search" class="input w-full !pl-9" x-model="q" placeholder="Cari data…" aria-label="Cari data form rekapan">
+                    </label>
+                @endif
                 <a href="{{ route('forms.production.day', [$date->toDateString()] + $carry) }}" class="btn"><x-icon name="arrow-left" :size="16" />Pilih area</a>
                 @if ($forms->isNotEmpty() && auth()->user()->hasRole('produksi'))
                     <a href="{{ route('forms.production.export', ['from' => $date->toDateString(), 'to' => $date->toDateString(), 'area_id' => $areaKey] + $carry) }}" class="btn"><x-icon name="download" :size="16" />Export Excel</a>
@@ -33,7 +40,8 @@
         </div>
     </div>
 
-    <div class="card" x-data="{ selected: [], all: @js($editableIds) }">
+    <div class="card" x-data="{ selected: [], all: @js($editableIds), visibleIds() { return [...$root.querySelectorAll('tr[data-search]')].filter(el => hit(el)).map(el => el.dataset.id).filter(id => this.all.includes(id)); } }"
+         x-init="$watch('q', () => $nextTick(() => selected = selected.filter(id => visibleIds().includes(id))))">
         @if ($editableIds->isNotEmpty())
             {{-- hapus banyak: muncul setelah ada form yang diceklis --}}
             <form id="bulk-delete" method="POST" action="{{ route('forms.production.destroy-many') }}" x-show="selected.length" x-cloak
@@ -57,11 +65,11 @@
                     <thead><tr>
                         @if ($editableIds->isNotEmpty())
                             <th class="w-8"><input type="checkbox" class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih semua"
-                                :checked="all.length && selected.length === all.length" @change="selected = $event.target.checked ? [...all] : []"></th>
+                                :checked="visibleIds().length && selected.length === visibleIds().length" @change="selected = $event.target.checked ? visibleIds() : []"></th>
                         @endif
                         <th>Shift</th>
                         @if ($isAdmin)<th>Karu</th>@endif
-                        <th>Mesin · PRO</th>
+                        <th>Mesin · PRO · Material</th>
                         <th class="num">Hasil OK</th><th class="num">Set up</th><th class="num">Bongkar + DT</th><th class="text-center">DT</th><th class="text-center">Cutting time</th><th class="num">Foto</th>
                         @if ($isAdmin)<th>Diinput</th><th>Terakhir diedit</th>@endif
                         <th></th>
@@ -75,8 +83,10 @@
                             $dtOnly = (int) $problems->where('kind', 'dt')->sum('minutes');
                             $photos = $form->items->sum('attachments_count');
                             $pros = $form->items->map(fn ($i) => trim(($i->machine?->code ?? '-').($i->order_no ? ' · '.$i->order_no : '')));
+                            $mats = $form->items->map(fn ($i) => $materials[$i->order_no] ?? null)->filter()->unique()->values();
+                            $search = mb_strtolower(implode(' ', ['shift '.$form->shift, $form->user?->name, $form->substituteLabel(), $form->operator_name, $pros->join(' '), $mats->join(' ')]));
                         @endphp
-                        <tr>
+                        <tr data-id="{{ $form->id }}" data-search="{{ $search }}" x-show="hit($el)">
                             @if ($editableIds->isNotEmpty())
                                 <td>@if ($editableIds->contains((string) $form->id))<input type="checkbox" form="bulk-delete" name="ids[]" value="{{ $form->id }}" x-model="selected"
                                     class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih form shift {{ $form->shift }} {{ $form->user?->name }}">@endif</td>
@@ -85,7 +95,8 @@
                             @if ($isAdmin)<td>{{ $form->user?->name }}@if ($sub = $form->substituteLabel())<span class="block text-[11.5px]" style="color:var(--muted)">{{ $sub }}</span>@endif</td>@endif
                             <td class="!whitespace-normal min-w-[180px] max-w-[320px]">
                                 <span title="{{ $pros->join(', ') }}">{{ $pros->take(3)->join(', ') }}{{ $pros->count() > 3 ? ' +'.($pros->count() - 3) : '' }}</span>
-                                <span class="block text-[11.5px]" style="color:var(--muted)">{{ $form->items->count() }} PRO{{ $form->operator_name ? ' · Operator: '.$form->operator_name : '' }}</span>
+                                <span class="block text-[11.5px]" style="color:var(--muted)">{{ $form->items->count() }} PRO · Material: {{ $mats->isNotEmpty() ? $mats->take(2)->join(', ').($mats->count() > 2 ? ' +'.($mats->count() - 2) : '') : '–' }}</span>
+                                <span class="block text-[11.5px]" style="color:var(--muted)">Operator: {{ $form->operator_name ?: '–' }}</span>
                             </td>
                             <td class="num">{{ $n($form->items->sum('ok_qty')) }}</td>
                             <td class="num">{{ $su ? $n($su).' mnt' : '–' }}</td>
@@ -115,6 +126,7 @@
                     @endforeach
                     </tbody>
                 </table>
+                <div class="card-pad text-center text-[13px]" style="color:var(--muted)" x-show="words().length && ![...$root.querySelectorAll('tr[data-search]')].some(el => hit(el))" x-cloak>Tidak ada data yang cocok dengan pencarian.</div>
             </div>
         @endif
     </div>

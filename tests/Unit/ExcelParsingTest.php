@@ -39,6 +39,8 @@ class ExcelParsingTest extends TestCase
     public function test_customer_name_is_normalized(): void
     {
         $this->assertSame('RINNAI INDONESIA', Customer::normalizeName(' PT. RINNAI INDONESIA'));
+        $this->assertSame('CHANDRA NUGERAHCIPTA', Customer::normalizeName('PT.CHANDRA NUGERAHCIPTA'));
+        $this->assertSame('PTC INDONESIA', Customer::normalizeName('PTC INDONESIA'));
         $this->assertSame('DHARMA POLIMETAL', Customer::normalizeName('DHARMA POLIMETAL TBK.'));
         $this->assertNull(Customer::normalizeName('#N/A'));
     }

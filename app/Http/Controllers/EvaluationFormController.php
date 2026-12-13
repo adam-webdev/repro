@@ -8,6 +8,7 @@ use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
 use App\Models\PackingForm;
 use App\Models\User;
+use App\Services\Export\CsMtmSheetExport;
 use App\Services\Export\EvaluationSheetExport;
 use App\Services\KaruFormService;
 use Illuminate\Contracts\View\View;
@@ -19,6 +20,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -152,6 +154,30 @@ class EvaluationFormController extends Controller
         return $this->download($book, $export->combinedFilename(Carbon::parse($date), $areaModel?->name ?? 'Tanpa-area'));
     }
 
+    /** Export check sheet CS MTM (mesin EXSW) satu tanggal + area: satu lembar per pengecekan, sama persis dengan template. */
+    public function areaCsExport(string $date, string $area, CsMtmSheetExport $export): BinaryFileResponse
+    {
+        $date = $this->parseDate($date);
+        $areaModel = $this->resolveArea($area);
+        $checks = $this->areaChecks($date, $areaModel)->filter->usesCsMtm();
+        abort_if($checks->isEmpty(), 404, 'Belum ada check sheet CS MTM (mesin EXSW) di area ini.');
+
+        return $this->downloadFile($export->build($checks), $export->filename(Carbon::parse($date), $areaModel?->name ?? 'Tanpa-area'));
+    }
+
+    /** Export check sheet CS MTM dari satu form. */
+    public function csExport(Request $request, EvaluationForm $form, CsMtmSheetExport $export): BinaryFileResponse
+    {
+        $u = $request->user();
+        abort_if($u->role === 'karu' && $form->user_id !== $u->id, 403, 'Anda hanya bisa mengunduh form milik Anda sendiri.');
+        abort_if($form->trashed() && ! $u->isMaster(), 404);
+        $form->load(['user.employee', 'checks.machine', 'checks.customer']);
+        $checks = $form->checks->filter->usesCsMtm()->each(fn (EvaluationCheck $c) => $c->setRelation('form', $form));
+        abort_if($checks->isEmpty(), 404, 'Form ini tidak punya check sheet CS MTM (mesin EXSW).');
+
+        return $this->downloadFile($export->build($checks), $export->filename($form->form_date, 'shift'.$form->shift.'-'.$form->id));
+    }
+
     public function create(Request $request): View
     {
         return view('forms.evaluation.form', [
@@ -220,6 +246,7 @@ class EvaluationFormController extends Controller
                     'od_mm' => $num($c->od_mm), 'd1' => $num($c->d1), 'd2' => $num($c->d2), 'd3' => $num($c->d3), 'd4' => $num($c->d4),
                     'thickness_mm' => $num($c->thickness_mm), 'ib_height_mm' => $num($c->ib_height_mm), 'length_mm' => $num($c->length_mm),
                     'p1' => $num($c->p1), 'p2' => $num($c->p2), 'p3' => $num($c->p3),
+                    'check_sheet' => $c->check_sheet,
                     'jig_ids' => $c->jigs->pluck('id')->values(), 'jig_sizes' => (object) $c->jigs->mapWithKeys(fn ($o) => [$o->id => $o->pivot->size ?? ''])->all(),
                     'jig_other_on' => (bool) $c->jig_other, 'jig_other' => $c->jig_other,
                     'visual_option_id' => $opt($c->visual_option_id, $c->visual_other), 'visual_other' => $c->visual_other,
@@ -327,6 +354,11 @@ class EvaluationFormController extends Controller
         [$h, $m] = array_map('intval', explode(':', $time));
 
         return $h * 60 + $m;
+    }
+
+    private function downloadFile(string $path, string $filename): BinaryFileResponse
+    {
+        return response()->download($path, $filename, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'])->deleteFileAfterSend();
     }
 
     private function download(Spreadsheet $book, string $filename): StreamedResponse

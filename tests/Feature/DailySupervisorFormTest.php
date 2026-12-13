@@ -92,6 +92,7 @@ class DailySupervisorFormTest extends TestCase
     {
         $karu = $this->karu('Karu Satu');
         $area = Area::create(['name' => 'Area 01']);
+        $this->machine->update(['area_id' => $area->id]); // mesin harus dari area form
         $payload = fn (?string $operator) => ['form_date' => now()->toDateString(), 'operator_name' => $operator, 'shift' => 1, 'area_id' => $area->id];
 
         $this->actingAs($karu)->postJson('/forms/evaluasi', $payload('  ') + ['checks' => [$this->check()]])->assertStatus(422)
@@ -137,6 +138,7 @@ class DailySupervisorFormTest extends TestCase
     public function test_dates_then_areas_then_one_combined_sheet_from_all_karus(): void
     {
         $area = Area::create(['name' => 'Area 01']);
+        $this->machine->update(['area_id' => $area->id]); // mesin harus dari area form
         Area::create(['name' => 'Area 02']);
         $karuA = $this->karu('Karu Pagi');
         $karuB = $this->karu('Karu Malam');
@@ -251,6 +253,7 @@ class DailySupervisorFormTest extends TestCase
     public function test_karu_deletes_only_their_own_check(): void
     {
         $area = Area::create(['name' => 'Area 01']);
+        $this->machine->update(['area_id' => $area->id]); // mesin harus dari area form
         $owner = $this->karu('Karu Satu');
         $other = $this->karu('Karu Dua');
         $date = now()->subDay()->toDateString();
@@ -285,7 +288,7 @@ class DailySupervisorFormTest extends TestCase
             'form_date' => now()->subDay()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1,
             'items' => [[
                 'machine_type' => 'umum', 'machine_id' => $this->machine->id, 'order_no' => $pro, 'dimension' => 'Ø10',
-                'planned_start' => '07:30', 'planned_qty' => 1000, 'working_minutes' => 600, 'cutting_minutes' => 500,
+                'planned_start' => '07:30', 'planned_qty' => 1000, 'working_minutes' => 600, 'cutting_minutes' => 600,
                 'std_output' => 100, 'act_output' => 90, 'ok_qty' => 800, 'second_grade_qty' => 3, 'reject_reason' => 'Penyok', 'note' => 'Lancar', 'attachments' => $photos,
             ]],
         ];

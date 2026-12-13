@@ -4,6 +4,7 @@ namespace App\Services\Export;
 
 use App\Models\EvaluationCheck;
 use App\Models\EvaluationForm;
+use App\Services\CsMtmSheet;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
@@ -212,6 +213,10 @@ class EvaluationSheetExport
 
         if ($c->od_mm !== null) {
             $notes[] = 'OD: '.rtrim(rtrim(number_format((float) $c->od_mm, 3, ',', ''), '0'), ',');
+        }
+        // mesin EXSW: hasil ukur ada di check sheet CS MTM (export terpisah)
+        if ($c->usesCsMtm()) {
+            $notes[] = 'Check sheet CS MTM: '.CsMtmSheet::summary($c->check_sheet);
         }
         if ($c->problem) {
             $notes[] = $c->problem;

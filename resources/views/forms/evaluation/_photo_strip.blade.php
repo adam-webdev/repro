@@ -14,8 +14,12 @@
                     style="background:rgba(0,0,0,.6);color:#fff" aria-label="Hapus foto"><x-icon name="x" :size="11" :stroke="2.25" /></button>
         </div>
     </template>
-    <label class="thumb !w-12 !h-12 grid place-items-center cursor-pointer" style="border-style:dashed" title="Ambil foto dengan kamera" aria-label="Ambil foto dengan kamera">
+    {{-- kamera di dalam halaman (tidak bergantung memori HP); input file = cadangan bila kamera halaman tidak tersedia --}}
+    <div class="thumb !w-12 !h-12 grid place-items-center cursor-pointer" style="border-style:dashed" role="button" tabindex="0" title="Ambil foto dengan kamera" aria-label="Ambil foto dengan kamera"
+         @click="pickPhoto({{ $row }}, {{ $keyJs }}, $el.querySelector('input'))" @keydown.enter.prevent="pickPhoto({{ $row }}, {{ $keyJs }}, $el.querySelector('input'))">
         <x-icon name="camera" :size="18" style="color:var(--ink-2)" />
-        <input type="file" accept="image/*" capture="environment" class="hidden" @change="addPhotos({{ $row }}, $event.target.files, {{ $keyJs }}); $event.target.value = ''">
-    </label>
+        <input type="file" accept="image/*" capture="environment" class="hidden" @click.stop @change="addPhotos({{ $row }}, $event.target.files, {{ $keyJs }}); $event.target.value = ''">
+    </div>
+    {{-- pesan gagal unggah terbaca di HP (kotak merah saja tidak cukup) --}}
+    <span class="field-err basis-full" x-show="{{ $row }}[{{ $keyJs }}].some(p => p.error)" x-text="{{ $row }}[{{ $keyJs }}].find(p => p.error)?.error"></span>
 </div>

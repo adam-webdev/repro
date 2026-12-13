@@ -10,6 +10,14 @@ class EvaluationCheck extends Model
 
     protected $guarded = [];
 
+    protected $casts = ['check_sheet' => 'array'];
+
+    /** Pengecekan mesin EXSW yang diisi dengan check sheet CS MTM (bukan kolom D1–P3). */
+    public function usesCsMtm(): bool
+    {
+        return $this->check_sheet !== null;
+    }
+
     public function form()
     {
         return $this->belongsTo(EvaluationForm::class, 'evaluation_form_id');

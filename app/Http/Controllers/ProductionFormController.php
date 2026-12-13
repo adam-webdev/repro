@@ -6,7 +6,9 @@ use App\Models\ActivityLog;
 use App\Models\Area;
 use App\Models\FormOption;
 use App\Models\Machine;
+use App\Models\PackingVerification;
 use App\Models\ProductionForm;
+use App\Models\ProductionSchedule;
 use App\Models\RepairReport;
 use App\Models\User;
 use App\Services\Export\SafeRow;
@@ -66,6 +68,10 @@ class ProductionFormController extends Controller
         $repairs = RepairReport::whereDate('form_date', $date)
             ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
             ->withSum('items', 'ok_qty')->withSum('items', 'ng_qty')->get(['id', 'shift', 'created_at']);
+        // kartu Packing: Verifikasi Quantity Hasil Packing (PRD/PP/27), karu hanya form miliknya
+        $packings = PackingVerification::whereDate('form_date', $date)
+            ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
+            ->withCount('items')->withSum('items', 'qty')->get(['id', 'shift', 'created_at']);
 
         return view('forms.production.day', [
             'date' => Carbon::parse($date),
@@ -77,6 +83,13 @@ class ProductionFormController extends Controller
                 'ng' => (int) $repairs->sum('items_sum_ng_qty'),
                 'last' => $repairs->max('created_at')?->format('H:i'),
             ],
+            'packing' => [
+                'forms' => $packings->count(),
+                'shifts' => $packings->pluck('shift')->unique()->sort()->values()->all(),
+                'boxes' => (int) $packings->sum('items_count'),
+                'qty' => (int) $packings->sum('items_sum_qty'),
+                'last' => $packings->max('created_at')?->format('H:i'),
+            ],
             'canCreate' => $user->hasRole('karu'),
         ]);
     }
@@ -87,14 +100,19 @@ class ProductionFormController extends Controller
         $date = $this->parseDate($date);
         $areaModel = $this->resolveArea($area);
         [$query] = $this->filtered($request, $date, $area);
+        $forms = $query
+            ->with(['user.employee', 'substituteFor', 'area', 'creator', 'updater', 'items.machine:id,code', 'items.problems', 'items' => fn ($q) => $q->withCount('attachments')])
+            ->orderBy('shift')->orderBy('id')->get();
+        $orders = $forms->flatMap->items->pluck('order_no')->filter()->unique()->values();
 
         return view('forms.production.area', [
             'date' => Carbon::parse($date),
             'area' => $areaModel,
             'areaKey' => $area,
-            'forms' => $query
-                ->with(['user.employee', 'substituteFor', 'area', 'creator', 'updater', 'items.machine:id,code', 'items.problems', 'items' => fn ($q) => $q->withCount('attachments')])
-                ->orderBy('shift')->orderBy('id')->get(),
+            'forms' => $forms,
+            // kode material per PRO dari schedule produksi (Form Rekapan tidak menyimpan material)
+            'materials' => $orders->isEmpty() ? collect() : ProductionSchedule::whereIn('order_no', $orders)->whereNotNull('material_code')
+                ->orderByDesc('schedule_date')->get(['order_no', 'material_code'])->unique('order_no')->pluck('material_code', 'order_no'),
             'canCreate' => $request->user()->hasRole('karu'),
         ]);
     }

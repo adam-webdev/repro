@@ -8,17 +8,28 @@
         ])
 
         <div class="card card-pad">
-            <dl class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[13px]">
-                @foreach ([['Waktu kerja', $form->workTimeText()], ['Jenis pekerjaan', $form->jobTypeText()], ['Dari', $form->sourceText()], ['No. NCR', $form->ncr_no ?? '–']] as [$l, $v])
+            <dl class="grid grid-cols-2 gap-3 text-[13px]">
+                @foreach ([['Jenis pekerjaan', $form->jobTypeText()], ['Dari', $form->sourceText()]] as [$l, $v])
                     <div class="rounded-xl px-3 py-2.5" style="background:var(--surface-2)">
                         <dt class="text-[11.5px]" style="color:var(--muted)">{{ $l }}</dt>
                         <dd class="text-[14px] font-semibold mt-0.5 break-words">{{ $v }}</dd>
                     </div>
                 @endforeach
             </dl>
-            @if ($form->description)
-                <div class="mt-3 text-[13.5px]"><span class="label !mb-0.5">Uraian pekerjaan</span>{{ $form->description }}</div>
-            @endif
+            {{-- No. NCR, masing-masing dengan waktu kerja & uraian pekerjaannya --}}
+            <div class="mt-3 space-y-2">
+                @foreach ($form->ncrs as $n)
+                    <div class="rounded-xl px-3 py-2.5 text-[13px]" style="background:var(--surface-2)">
+                        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                            <span class="text-[14px] font-semibold">{{ $n->ncr_no ? 'NCR '.$n->ncr_no : 'Tanpa No. NCR' }}</span>
+                            <span class="tabular-nums" style="color:var(--ink-2)">Waktu kerja {{ $n->workTimeText() }}</span>
+                        </div>
+                        @if ($n->description)<div class="mt-0.5" style="color:var(--ink-2)">{{ $n->description }}</div>@endif
+                    </div>
+                @endforeach
+            </div>
+            <div class="mt-3"><span class="label">Foto laporan</span>@include('forms._gallery', ['photos' => $form->attachments])</div>
+        </div>
         </div>
     </div>
 

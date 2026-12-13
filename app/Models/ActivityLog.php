@@ -21,8 +21,10 @@ class ActivityLog extends Model
         'evaluation_form' => 'Form Daily Supervisor',
         'packing_form' => 'Form Packing / Repair',
         'repair_report' => 'Laporan Sortir / Rework / Repair',
+        'packing_verification' => 'Verifikasi Quantity Packing',
         'production_data' => 'Data Produksi (import)',
         'sap_data' => 'Data SAP (import)',
+        'production_schedule' => 'Schedule produksi',
     ];
 
     /**
@@ -109,7 +111,9 @@ class ActivityLog extends Model
             'evaluation_form' => $this->subject_id ? route('forms.evaluation.show', $this->subject_id) : null,
             'packing_form' => $this->subject_id ? route('forms.packing.show', $this->subject_id) : null,
             'repair_report' => $this->subject_id ? route('forms.repair.show', $this->subject_id) : null,
+            'packing_verification' => $this->subject_id ? route('forms.packing-verification.show', $this->subject_id) : null,
             'employee' => $this->subject_id ? route('employees.edit', $this->subject_id) : null,
+            'production_schedule' => route('schedules.index', $this->subject_key ? ['from' => $this->subject_key] : []),
             'production_data' => $this->subject_key ? route('reports.index', [
                 'from' => strtok($this->subject_key, '|'), 'to' => strtok($this->subject_key, '|'),
                 'shift' => substr(strrchr($this->subject_key, '|'), 1),
@@ -157,6 +161,9 @@ class ActivityLog extends Model
             'name' => 'Nama', 'code' => 'Kode', 'id_card' => 'ID Card', 'gender' => 'Jenis kelamin', 'position' => 'Jabatan',
             'email' => 'Email', 'username' => 'Username', 'role' => 'Role', 'is_active' => 'Aktif', 'password' => 'Password',
             'must_change_password' => 'Wajib ganti password', 'employee_id' => 'ID karyawan', 'shift' => 'Shift',
+            'schedule_date' => 'Tanggal', 'machine_id' => 'ID mesin', 'order_no' => 'No. PRO', 'customer_id' => 'ID customer', 'material_code' => 'Kode material',
+            'diameter_mm' => 'D', 'thickness_mm' => 'T', 'length_mm' => 'L', 'start_at' => 'Start', 'finish_at' => 'Finish',
+            'std_per_hour' => 'STD pc/jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning',
         ][$k] ?? $k;
     }
 }

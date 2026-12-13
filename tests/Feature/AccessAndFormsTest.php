@@ -79,7 +79,7 @@ class AccessAndFormsTest extends TestCase
         // karu tidak bisa export data form
         $this->actingAs($karu)->get('/forms/produksi/export')->assertForbidden();
         $this->actingAs($karu)->get('/forms/produksi')->assertOk()->assertDontSee('Export Excel');
-        $this->actingAs($produksi)->get('/forms/monitoring')->assertOk()->assertSee('Total produksi pcs')->assertDontSee('vs data admin');
+        $this->actingAs($produksi)->get('/forms/monitoring')->assertOk()->assertSee('Performance mesin')->assertSee('Presentase actual / planning')->assertDontSee('vs data admin');
         $this->actingAs($master)->getJson('/forms/monitoring/data')->assertOk()->assertJsonStructure(['kpi', 'kpi_change', 'month' => ['days', 'total_pcs'], 'machines', 'ng_top']);
 
         $dash = $this->actingAs($viewer)->getJson('/dashboard/data')->assertOk()->json();
@@ -139,9 +139,11 @@ class AccessAndFormsTest extends TestCase
         $noMinutes = $payload(['problems' => [['kind' => 'setup', 'option_id' => $setup->id, 'minutes' => null]]]);
         $this->actingAs($karu)->postJson('/forms/produksi', $noMinutes)->assertStatus(422)->assertJsonValidationErrors('items.0.problems.0.minutes');
 
-        // Set Up + Bongkar + DT maksimal selisih waktu kerja − cutting time (430 − 360 = 70 mnt; payload memakai tepat 70)
+        // Set Up + Bongkar + DT wajib pas dengan selisih waktu kerja − cutting time (430 − 360 = 70 mnt; payload memakai tepat 70)
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['cutting_minutes' => 361]))
             ->assertStatus(422)->assertJsonValidationErrors('items.0.problem_minutes');
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['working_minutes' => 432]))->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.problem_minutes' => 'Total menit Set Up + Bongkar + Downtime baru 70 dari 72 mnt (waktu kerja − cutting time). Isi sisa 2 mnt lagi.']);
 
         // Reject diisi → keterangan reject wajib; Hasil NC diisi → keterangan NC wajib
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['second_grade_qty' => 5, 'nc_qty' => 2]))
@@ -259,7 +261,7 @@ class AccessAndFormsTest extends TestCase
         $form = ProductionForm::create(['form_date' => $oldDate, 'shift' => 1, 'user_id' => $karu->id, 'created_by' => $karu->id]);
         $payload = fn (string $date) => ['form_date' => $date, 'operator_name' => 'Budi Operator', 'shift' => 1, 'items' => [[
             'machine_id' => $machine->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
-            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 15, 'note' => 'Lancar',
+            'working_minutes' => 400, 'cutting_minutes' => 400, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 15, 'note' => 'Lancar',
         ]]];
 
         // data lama (60 hari lalu) tetap bisa diedit selama tanggalnya tidak diganti; hasil tepat 150% planning diterima
@@ -314,7 +316,7 @@ class AccessAndFormsTest extends TestCase
         $dtLaser = FormOption::create(['group' => 'dt', 'machine_type' => 'laser', 'label' => 'Ganti Gas']);
         $item = fn (array $o = []) => array_merge([
             'machine_type' => 'exs', 'machine_id' => $exs->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 1000,
-            'working_minutes' => 400, 'cutting_minutes' => 360, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Lancar',
+            'working_minutes' => 400, 'cutting_minutes' => 400, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 1000, 'note' => 'Lancar',
         ], $o);
         $payload = fn (array $items) => ['form_date' => now()->subDay()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'items' => $items];
 

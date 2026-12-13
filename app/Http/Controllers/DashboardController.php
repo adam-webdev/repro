@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Models\Area;
 use App\Models\Machine;
+use App\Models\User;
 use App\Services\DashboardService;
+use App\Services\KpiReproService;
 use App\Services\MonitoringDailyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -47,12 +49,31 @@ class DashboardController extends Controller
         return response()->json($service->trendData($service->filters($request->all())));
     }
 
+    /** KPI Repro per bulan: KPI Dept (data import, per area) atau KPI Individu (Form Rekapan satu karu). */
+    public function kpi(Request $request, KpiReproService $service): JsonResponse
+    {
+        $data = $request->validate([
+            'type' => ['required', Rule::in(['dept', 'individu'])],
+            'month' => ['required', 'date_format:Y-m'],
+            'area_id' => ['nullable', 'integer', 'exists:areas,id'],
+            'user_id' => ['required_if:type,individu', 'nullable', 'integer', Rule::exists('users', 'id')->where('role', 'karu')],
+        ], ['user_id.required_if' => 'Pilih nama karu.']);
+
+        return response()->json($service->data([
+            'type' => $data['type'],
+            'month' => $data['month'],
+            'area_id' => isset($data['area_id']) ? (int) $data['area_id'] : null,
+            'user_id' => isset($data['user_id']) ? (int) $data['user_id'] : null,
+        ]));
+    }
+
     /** Monitoring Karu (layout Monitoring Daily): murni dari Form Produksi karu. */
     public function karu(Request $request, MonitoringDailyService $service)
     {
         return view('forms.monitoring', [
             'filters' => $service->filters($request->all()),
             'groups' => $service->groups(),
+            'areas' => $service->areas(),
         ]);
     }
 
@@ -65,8 +86,26 @@ class DashboardController extends Controller
     {
         return [
             'areas' => Area::orderBy('name')->get(['id', 'name']),
-            'machines' => Machine::orderBy('code')->get(['id', 'code', 'area_id', 'building']),
+            'machines' => Machine::orderBy('code')->get(['id', 'code', 'type', 'area_id', 'building']),
             'buildings' => Machine::whereNotNull('building')->distinct()->orderBy('building')->pluck('building'),
+            'processes' => $this->processOptions(),
+            'karus' => auth()->user()->hasRole('produksi')
+                ? User::where('role', 'karu')->orderBy('name')->get(['id', 'name', 'area_id'])
+                : collect(),
         ];
+    }
+
+    /**
+     * Pilihan filter Proses (Haven, Circle, ...) beserta jenis mesinnya; proses yang belum punya mesin tidak ditampilkan.
+     *
+     * @return list<array{key: string, label: string, types: list<string>}>
+     */
+    private function processOptions(): array
+    {
+        $existing = Machine::whereNotNull('type')->distinct()->pluck('type')->all();
+
+        return collect(config('production.processes'))
+            ->map(fn ($types, $name) => ['key' => $name, 'label' => $name, 'types' => array_values(array_intersect($types, $existing))])
+            ->filter(fn ($p) => $p['types'])->values()->all();
     }
 }

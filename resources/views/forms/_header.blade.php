@@ -51,19 +51,33 @@
         @elseif (empty($noArea)) {{-- $noArea: laporan tanpa area (mis. Laporan Sortir / Rework / Repair) --}}
             <label class="block">
                 <span class="label">Area{{ $ctx['substituteAccount'] ? ' *' : '' }}</span>
-                <select class="input" x-model="f.area_id" :class="err('area_id') && 'is-invalid'" :data-error="err('area_id') ? 1 : null">
+                <select class="input" x-model="f.area_id" :class="err('area_id') && 'is-invalid'" :data-error="err('area_id') ? 1 : null"@if (! empty($areaMachines)) :disabled="areaLocked()"@endif>
                     <option value="">{{ $ctx['substituteAccount'] ? 'Pilih area' : 'Semua area' }}</option>
                     @foreach ($areas as $a)<option value="{{ $a->id }}">{{ $a->name }}</option>@endforeach
                 </select>
                 <span class="field-err" x-text="err('area_id')"></span>
+                {{-- $areaMachines: daftar mesin mengikuti area (Form Daily Supervisor); area terkunci setelah mesin dipilih --}}
+                @if (! empty($areaMachines))
+                    <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="areaLocked()" x-cloak>Terkunci karena mesin sudah dipilih. <button type="button" class="underline underline-offset-2" style="color:var(--ink-2)" @click="unlockArea()">Ganti area</button></span>
+                    <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="!areaLocked()">Daftar mesin hanya mesin di area yang dipilih.</span>
+                @endif
             </label>
         @endif
     </div>
+    {{-- Form Packing / Repair: isian Batch; form lain: Nama operator --}}
+    @php($personField = isset($packingAreas) ? ['key' => 'batch', 'label' => 'Batch', 'max' => 60, 'hint' => 'Tulis nomor batch'] : ['key' => 'operator_name', 'label' => 'Nama operator', 'max' => 100, 'hint' => 'Tulis nama operator'])
+    {{-- $noPerson: operator diisi per baris (mis. Verifikasi Quantity Packing) --}}
+    @if (empty($noPerson))
     <label class="block">
-        <span class="label">Nama operator *</span>
-        <input class="input w-full" x-model="f.operator_name" maxlength="100" autocomplete="off" placeholder="Tulis nama operator"
-               :class="err('operator_name') && 'is-invalid'" :data-error="err('operator_name') ? 1 : null">
-        <span class="field-err" x-text="err('operator_name')"></span>
+        <span class="label">{{ $personField['label'] }} *</span>
+        <input class="input w-full" x-model="f.{{ $personField['key'] }}" maxlength="{{ $personField['max'] }}" autocomplete="off" placeholder="{{ $personField['hint'] }}"
+               :class="err('{{ $personField['key'] }}') && 'is-invalid'" :data-error="err('{{ $personField['key'] }}') ? 1 : null">
+        <span class="field-err" x-text="err('{{ $personField['key'] }}')"></span>
     </label>
-    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin; <b>Nama operator</b> wajib diisi.</p>
+    @endif
+    {{-- isian tambahan khusus form tertentu di kartu atas, mis. jenis pekerjaan & asal barang Laporan Repair --}}
+    @isset($headerExtra)
+        @include($headerExtra)
+    @endisset
+    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin{{ ! empty($areaMachines) ? ' (mesin sesuai area yang dipilih)' : '' }}{!! empty($noPerson) ? '; <b>'.e($personField['label']).'</b> wajib diisi' : '' !!}.</p>
 </div>

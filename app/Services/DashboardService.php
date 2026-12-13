@@ -34,7 +34,35 @@ class DashboardService
             'area_id' => ! empty($in['area_id']) ? (int) $in['area_id'] : null,
             'building' => ! empty($in['building']) ? (string) $in['building'] : null,
             'machine_ids' => self::machineIds($in),
+            'processes' => self::processes($in),
         ];
+    }
+
+    /**
+     * Proses yang dipilih (nama di config production.processes, mis. "Haven,Circle"); nama yang tidak dikenal diabaikan.
+     *
+     * @param  array<string, mixed>  $in
+     * @return list<string>
+     */
+    private static function processes(array $in): array
+    {
+        $names = $in['processes'] ?? [];
+        $names = is_array($names) ? $names : explode(',', (string) $names);
+        $known = array_keys(config('production.processes'));
+
+        return collect($names)->map(fn ($n) => trim((string) $n))
+            ->filter(fn ($n) => in_array($n, $known, true))->unique()->sort()->values()->all();
+    }
+
+    /**
+     * Jenis mesin milik proses terpilih, mis. Circle = CUTC, CUTH, CUTS.
+     *
+     * @param  list<string>  $processes
+     * @return list<string>
+     */
+    private static function processTypes(array $processes): array
+    {
+        return collect($processes)->flatMap(fn ($n) => config("production.processes.$n", []))->unique()->values()->all();
     }
 
     /**
@@ -57,7 +85,7 @@ class DashboardService
 
     public function data(array $f): array
     {
-        $key = 'dash2:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
+        $key = 'dash3:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
 
         return Cache::remember($key, now()->addMinutes(30), fn () => $this->build($f));
     }
@@ -96,6 +124,7 @@ class DashboardService
             ->when($f['area_id'], fn ($q) => $q->where("$alias.area_id", $f['area_id']))
             ->when($f['building'], fn ($q) => $q->where("$alias.building", $f['building']))
             ->when($f['machine_ids'], fn ($q) => $q->whereIn("$alias.machine_id", $f['machine_ids']))
+            ->when($f['processes'] ?? [], fn ($q, $names) => $q->whereIn("$alias.machine_id", fn ($m) => $m->select('id')->from('machines')->whereIn('type', self::processTypes($names))))
             ->when($table === 'production_reports', fn ($q) => $q->whereNull("$alias.deleted_at"));
     }
 
@@ -154,7 +183,21 @@ class DashboardService
     {
         $r = $this->base('daily_machine_summaries', $f)->selectRaw(self::SUMS.', COUNT(DISTINCT s.machine_id) machines, COUNT(DISTINCT s.production_date) days')->first();
 
-        return $this->metrics($r) + ['machines' => (int) $r->machines, 'days' => (int) $r->days];
+        // Set Up & Downtime dipisah per kelompok kolom sheet DT (sama dengan grafik Komposisi & Pareto).
+        // Frekuensi = jumlah kejadian (kolom DT terisi per mesin, shift & hari), sama dengan angka "×" di rincian downtime.
+        $cat = $this->base('daily_downtime_summaries', $f)
+            ->join('downtime_categories as c', 'c.id', '=', 's.downtime_category_id')
+            ->where('s.minutes', '>', 0)
+            ->selectRaw('c.key, SUM(s.minutes) m, COUNT(*) n')->groupBy('c.key')->get()->keyBy('key');
+
+        return array_merge($this->metrics($r), [
+            'machines' => (int) $r->machines,
+            'days' => (int) $r->days,
+            'downtime_hours' => round((float) ($cat['downtime']->m ?? 0) / 60, 1),
+            'downtime_freq' => (int) ($cat['downtime']->n ?? 0),
+            'setup_hours' => round((float) ($cat['setup']->m ?? 0) / 60, 1),
+            'setup_freq' => (int) ($cat['setup']->n ?? 0),
+        ]);
     }
 
     /**
@@ -273,7 +316,7 @@ class DashboardService
         $total = max(1, (int) $reasons->sum('m'));
 
         $machines = $sum()->join('machines as mc', 'mc.id', '=', 's.machine_id')
-            ->selectRaw('mc.code, SUM(s.minutes) m, COUNT(*) n')->groupBy('mc.code')->havingRaw('SUM(s.minutes) > 0')
+            ->selectRaw('mc.id, mc.code, SUM(s.minutes) m, COUNT(*) n')->groupBy('mc.id', 'mc.code')->havingRaw('SUM(s.minutes) > 0')
             ->orderByDesc('m')->limit($reason ? 50 : 5)->get();
 
         $notes = $this->base('production_reports', $f, 's')
@@ -299,7 +342,8 @@ class DashboardService
                 'occurrences' => (int) $r->n, 'machines' => (int) $r->machines, 'share' => round($r->m / $total * 100, 1),
             ])->values()->all(),
             'machines' => $machines->map(fn ($r) => [
-                'code' => $r->code, 'hours' => round($r->m / 60, 1), 'occurrences' => (int) $r->n, 'share' => round($r->m / $total * 100, 1),
+                'id' => (int) $r->id, 'code' => $r->code, 'hours' => round($r->m / 60, 1), 'minutes' => (int) $r->m,
+                'occurrences' => (int) $r->n, 'share' => round($r->m / $total * 100, 1),
             ])->values()->all(),
             'notes' => $notes->map(fn ($r) => [
                 'date' => substr((string) $r->production_date, 0, 10), 'shift' => (int) $r->shift, 'machine' => $r->code,

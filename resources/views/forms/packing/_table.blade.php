@@ -43,6 +43,8 @@
                         <td>
                             <div class="font-medium">{{ $c->form->user?->name ?? '–' }}</div>
                             @if ($sub = $c->form->substituteLabel())<span class="chip chip-warn !text-[11px] mt-0.5">{{ $sub }}</span>@endif
+                            @if ($c->form->batch)<div class="text-[11.5px]" style="color:var(--ink-2)">Batch: {{ $c->form->batch }}</div>@endif
+                            {{-- form lama (sebelum isian Batch) menyimpan nama operator --}}
                             @if ($c->form->operator_name)<div class="text-[11.5px]" style="color:var(--ink-2)">Operator: {{ $c->form->operator_name }}</div>@endif
                             <div class="text-[11.5px]" style="color:var(--muted)">Shift {{ $c->form->shift }} · {{ $c->form->areaLabel() }}</div>
                         </td>

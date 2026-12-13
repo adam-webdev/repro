@@ -8,6 +8,7 @@
         'action' => $form ? route('forms.evaluation.update', $form) : route('forms.evaluation.store'),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
+        'scheduleUrl' => route('schedules.search'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
     ];
@@ -16,11 +17,11 @@
     // P2 & P3 opsional, kolom lain wajib (bertanda *).
     $measures = [['d1', 'D1 *'], ['d2', 'D2 *'], ['d3', 'D3 *'], ['d4', 'D4 *'], ['thickness_mm', 'Tebal *'], ['ib_height_mm', 'Tinggi IB *'], ['p1', 'P1 *'], ['p2', 'P2'], ['p3', 'P3']];
 @endphp
-<div class="karu max-w-[1400px] mx-auto space-y-4" x-data="evaluationForm(@js($cfg))">
+<div class="karu max-w-[1400px] mx-auto space-y-4" x-data="evaluationForm(@js($cfg))" x-effect="syncArea()">
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Form Daily Supervisor Kepala Regu Area · PDR/PP/13 · diisi saat ada masalah atau sewaktu-waktu.</div>
 
     <div class="max-w-3xl">
-        @include('forms._header', ['form' => $form, 'areas' => $areas])
+        @include('forms._header', ['form' => $form, 'areas' => $areas, 'areaMachines' => true])
     </div>
 
     <div class="card overflow-hidden">
@@ -28,7 +29,7 @@
             <div>
                 <div class="card-title">Detail pengecekan</div>
                 <div class="card-sub">Satu baris = satu jam cek / mesin. Centang yang sesuai, sama seperti di lembar kertas.</div>
-                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional. Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
+                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. <b>Mesin EXSW</b> otomatis memakai check sheet CS MTM: cukup isi jam cek, customer, size dan check sheet (hasil ukur 1–5 + Judge OK / NG item 1–10 wajib); jig, visual, kepatuhan, actual cutting, problem &amp; foto tidak dipakai. <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional. Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
             </div>
         </div>
 
@@ -55,8 +56,9 @@
                             <span class="field-err" x-text="err(`checks.${i}.machine_id`)"></span>
                         </div>
                         <div class="block min-w-0 col-span-2 sm:col-span-1">
-                            <span class="label">Customer *</span>
-                            @include('forms._customer_search', ['model' => 'c.customer', 'error' => '`checks.${i}.customer`'])
+                            <span class="label">Customer * <span class="font-normal" style="color:var(--muted)">(cari No. PRO / customer di schedule)</span></span>
+                            @include('forms._schedule_search', ['target' => 'c', 'display' => 'c.customer', 'empty' => 'Cari No. PRO / customer', 'error' => '`checks.${i}.customer`', 'manual' => 'customer'])
+                            <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="c.schedule" x-cloak x-text="c.schedule ? 'PRO ' + c.schedule.order_no + ' · schedule ' + scheduleDay(c.schedule.date) + (c.schedule.last ? ' · ' + scheduleLast(c.schedule.last) : '') : ''"></span>
                             <span class="field-err" x-text="err(`checks.${i}.customer`)"></span>
                         </div>
                         <label class="block min-w-0 col-span-2 sm:col-span-1">
@@ -65,7 +67,8 @@
                             <span class="field-err" x-text="err(`checks.${i}.dimension`)"></span>
                         </label>
                     </div>
-                    <div>
+                    <div x-show="isCs(c)" x-cloak>@include('forms.evaluation._cs_mtm')</div>
+                    <div x-show="!isCs(c)">
                         <div class="text-[12px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted)">Pengecekan aktual (mm)</div>
                         <div class="grid grid-cols-3 sm:grid-cols-4 gap-2">
                             @foreach ($measures as [$k, $l])
@@ -79,23 +82,23 @@
                             @endforeach
                         </div>
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
+                    <div class="grid grid-cols-2 gap-3" x-show="!isCs(c)">
                         <div class="min-w-0"><span class="label">Jig * <span class="font-normal" style="color:var(--muted)">(boleh lebih dari 1)</span></span>@include('forms.evaluation._jigs')</div>
                         <div class="min-w-0"><span class="label">Visual *</span>@include('forms.evaluation._ticks', ['g' => 'visual', 'l' => 'Visual'])</div>
                     </div>
-                    <label class="block">
+                    <label class="block" x-show="!isCs(c)">
                         <span class="label">Actual cutting (pcs) *</span>
                         <input type="number" inputmode="numeric" min="0" class="input" x-model="c.actual_cutting" :class="err(`checks.${i}.actual_cutting`) && 'is-invalid'" :data-error="err(`checks.${i}.actual_cutting`) ? 1 : null">
                         <span class="field-err" x-text="err(`checks.${i}.actual_cutting`)"></span>
                     </label>
-                    <div><span class="label">Kontrol kepatuhan *</span>@include('forms.evaluation._ticks_multi')</div>
-                    <label class="block">
+                    <div x-show="!isCs(c)"><span class="label">Kontrol kepatuhan *</span>@include('forms.evaluation._ticks_multi')</div>
+                    <label class="block" x-show="!isCs(c)">
                         <span class="label">Problem / keterangan *</span>
                         <textarea class="input" rows="3" x-model="c.problem" placeholder="Temuan / keterangan, atau &quot;Tidak ada&quot;"
                                   :class="err(`checks.${i}.problem`) && 'is-invalid'" :data-error="err(`checks.${i}.problem`) ? 1 : null"></textarea>
                         <span class="field-err" x-text="err(`checks.${i}.problem`)"></span>
                     </label>
-                    <div>
+                    <div x-show="!isCs(c)">
                         <span class="label">Evidence foto (opsional)</span>
                         @include('forms.evaluation._photo_strip', ['key' => 'photos'])
                         <span class="field-err" x-text="err(`checks.${i}.attachments`)"></span>
@@ -126,8 +129,8 @@
                         @endforeach
                     </tr>
                 </thead>
-                <tbody>
-                    <template x-for="(c, i) in f.checks" :key="i">
+                <template x-for="(c, i) in f.checks" :key="i">
+                    <tbody>
                         <tr :id="'check-row-' + i" :class="hasErr('checks.' + i) && 'has-err'">
                             {{-- jam cek + nomor baris (kolom ini tetap terlihat saat digeser) --}}
                             <td class="sheet-sticky">
@@ -141,33 +144,38 @@
                             </td>
                             <td>
                                 <div class="space-y-1.5">
-                                    <div class="sheet-pre"><span>Cust</span>@include('forms._customer_search', ['model' => 'c.customer', 'error' => '`checks.${i}.customer`'])</div>
+                                    <div class="sheet-pre"><span>Cust</span>@include('forms._schedule_search', ['target' => 'c', 'display' => 'c.customer', 'empty' => 'Cari PRO / customer', 'error' => '`checks.${i}.customer`', 'manual' => 'customer'])</div>
                                     <label class="sheet-pre"><span>Size</span><input class="input" x-model="c.dimension" placeholder="Ø10 × 1,3 × 862"
                                         :class="err(`checks.${i}.dimension`) && 'is-invalid'" :data-error="err(`checks.${i}.dimension`) ? 1 : null" :title="err(`checks.${i}.dimension`)"></label>
                                 </div>
                             </td>
                             @foreach ($measures as [$k, $l])
                                 <td>
-                                    <input type="text" inputmode="{{ $k === 'ib_height_mm' ? 'text' : 'decimal' }}" class="input sheet-num w-[64px]" x-model="c.{{ $k }}" aria-label="{{ rtrim($l, ' *') }}"
+                                    {{-- mesin EXSW: hasil ukur diisi di check sheet CS MTM di baris bawah --}}
+                                    <span class="block w-[64px] text-center text-[12px] pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>{{ $loop->first ? 'CS MTM ↓' : '–' }}</span>
+                                    <input type="text" inputmode="{{ $k === 'ib_height_mm' ? 'text' : 'decimal' }}" class="input sheet-num w-[64px]" x-model="c.{{ $k }}" aria-label="{{ rtrim($l, ' *') }}" x-show="!isCs(c)"
                                            @input="c.{{ $k }} = cleanDecimal($event.target.value, {{ $k === 'ib_height_mm' ? 'true' : 'false' }}); $event.target.value = c.{{ $k }}"
                                            :class="err(`checks.${i}.{{ $k }}`) && 'is-invalid'" :data-error="err(`checks.${i}.{{ $k }}`) ? 1 : null"
                                            :title="err(`checks.${i}.{{ $k }}`)">
                                 </td>
                             @endforeach
-                            <td>@include('forms.evaluation._jigs')</td>
-                            <td>@include('forms.evaluation._ticks', ['g' => 'visual', 'l' => 'Visual'])</td>
+                            <td><span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span><div x-show="!isCs(c)">@include('forms.evaluation._jigs')</div></td>
+                            <td><span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span><div x-show="!isCs(c)">@include('forms.evaluation._ticks', ['g' => 'visual', 'l' => 'Visual'])</div></td>
                             <td>
-                                <input type="number" inputmode="numeric" min="0" class="input sheet-num w-[80px]" x-model="c.actual_cutting" aria-label="Actual cutting"
+                                <span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span>
+                                <input type="number" inputmode="numeric" min="0" class="input sheet-num w-[80px]" x-model="c.actual_cutting" aria-label="Actual cutting" x-show="!isCs(c)"
                                        :class="err(`checks.${i}.actual_cutting`) && 'is-invalid'" :data-error="err(`checks.${i}.actual_cutting`) ? 1 : null" :title="err(`checks.${i}.actual_cutting`)">
                             </td>
-                            <td>@include('forms.evaluation._ticks_multi')</td>
+                            <td><span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span><div x-show="!isCs(c)">@include('forms.evaluation._ticks_multi')</div></td>
                             <td>
-                                <textarea class="input sheet-note" rows="3" x-model="c.problem" placeholder="Temuan / keterangan, atau &quot;Tidak ada&quot;" aria-label="Problem / keterangan"
+                                <span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span>
+                                <textarea class="input sheet-note" rows="3" x-show="!isCs(c)" x-model="c.problem" placeholder="Temuan / keterangan, atau &quot;Tidak ada&quot;" aria-label="Problem / keterangan"
                                           :class="err(`checks.${i}.problem`) && 'is-invalid'" :data-error="err(`checks.${i}.problem`) ? 1 : null"></textarea>
                                 <span class="field-err" x-text="err(`checks.${i}.problem`)"></span>
                             </td>
                             <td>
-                                @include('forms.evaluation._photo_strip', ['key' => 'photos'])
+                                <span class="block text-center pt-2.5" style="color:var(--muted)" x-show="isCs(c)" x-cloak>–</span>
+                                <div x-show="!isCs(c)">@include('forms.evaluation._photo_strip', ['key' => 'photos'])</div>
                                 <span class="field-err" :data-error="err(`checks.${i}.attachments`) ? 1 : null" x-text="err(`checks.${i}.attachments`)"></span>
                             </td>
                             <td class="text-center">
@@ -176,8 +184,14 @@
                                 </button>
                             </td>
                         </tr>
-                    </template>
-                </tbody>
+                        <tr x-show="isCs(c)" x-cloak :class="hasErr('checks.' + i + '.check_sheet') && 'has-err'">
+                            <td class="sheet-sticky"><span class="text-[11px] font-semibold" style="color:var(--muted)" x-text="'#' + (i + 1)"></span></td>
+                            <td colspan="{{ count($measures) + 10 }}">
+                                <div class="sticky left-[140px] w-max">@include('forms.evaluation._cs_mtm')</div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </template>
             </table>
         </div>
 

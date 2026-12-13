@@ -7,6 +7,8 @@
         'method' => $report ? 'PUT' : 'POST',
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $report),
         'defaults' => $defaults ?? null,
+        'uploadUrl' => route('attachments.store'),
+        'scheduleUrl' => route('schedules.search'),
     ];
     $form = $report; // nama variabel yang dipakai bagian atas form karu
 @endphp
@@ -14,65 +16,49 @@
 <div class="karu max-w-5xl mx-auto space-y-4" x-data="repairReportForm(@js($cfg))">
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Laporan Hasil Sortir / Rework / Repair · QCC/QM/29</div>
 
-    @include('forms._header', ['form' => $report, 'areas' => collect(), 'noArea' => true])
+    @include('forms._header', ['form' => $report, 'areas' => collect(), 'noArea' => true, 'headerExtra' => 'forms.repair._job'])
 
-    {{-- kepala laporan, mengikuti lembar kertas --}}
-    <div class="card card-pad space-y-4">
-        <div class="card-title">Pekerjaan</div>
-        <div class="grid grid-cols-2 gap-3">
-            <label class="block min-w-0">
-                <span class="label">Waktu kerja mulai *</span>
-                <input type="time" class="input w-full" x-model="f.start_time" :class="err('start_time') && 'is-invalid'" :data-error="err('start_time') ? 1 : null">
-                <span class="field-err" x-text="err('start_time')"></span>
-            </label>
-            <label class="block min-w-0">
-                <span class="label">s/d *</span>
-                <input type="time" class="input w-full" x-model="f.end_time" :class="err('end_time') && 'is-invalid'" :data-error="err('end_time') ? 1 : null">
-                <span class="field-err" x-text="err('end_time')"></span>
-            </label>
+    {{-- No. NCR: bisa lebih dari satu per laporan, masing-masing dengan waktu kerja & uraian pekerjaan --}}
+    <div class="card card-pad space-y-3">
+        <div class="flex items-center justify-between gap-2">
+            <div class="card-title">No. NCR &amp; waktu kerja</div>
+            <span class="text-[12px]" style="color:var(--muted)" x-text="f.ncrs.length + ' NCR'"></span>
         </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-                <span class="label">Jenis pekerjaan *</span>
-                <div class="space-y-1" :data-error="err('job_type') || err('job_type_other') ? 1 : null">
-                    @foreach (\App\Models\RepairReport::JOB_TYPES as $key => $label)
-                        <label class="tick">
-                            <input type="checkbox" :checked="f.job_type === '{{ $key }}'" @change="f.job_type = $event.target.checked ? '{{ $key }}' : ''">
-                            <span>{{ $label }}</span>
-                        </label>
-                    @endforeach
-                    <input class="input !h-9 !text-[14px] w-full" x-show="f.job_type === 'lain'" x-cloak x-model="f.job_type_other" maxlength="100" placeholder="Tulis jenis pekerjaan…" aria-label="Jenis pekerjaan lain-lain">
+        <template x-for="(n, k) in f.ncrs" :key="k">
+            <div :id="'ncr-' + k" class="rounded-xl p-3 space-y-2" style="background:var(--surface-2)">
+                <div class="flex items-center gap-2" x-show="f.ncrs.length > 1">
+                    <span class="text-[12px] font-semibold uppercase tracking-wider" style="color:var(--muted)" x-text="'NCR #' + (k + 1)"></span>
+                    <button type="button" class="ml-auto text-[12.5px] font-medium" style="color:var(--bad)" @click="removeNcr(k)">Hapus</button>
                 </div>
-                <span class="field-err" x-text="err('job_type') || err('job_type_other')"></span>
-            </div>
-            <div>
-                <span class="label">Dari *</span>
-                <div class="space-y-1" :data-error="err('source') || err('source_other') ? 1 : null">
-                    @foreach (\App\Models\RepairReport::SOURCES as $key => $label)
-                        <label class="tick">
-                            <input type="checkbox" :checked="f.source === '{{ $key }}'" @change="f.source = $event.target.checked ? '{{ $key }}' : ''">
-                            <span>{{ $label }}</span>
-                        </label>
-                    @endforeach
-                    <input class="input !h-9 !text-[14px] w-full" x-show="f.source === 'lain'" x-cloak x-model="f.source_other" maxlength="100" placeholder="Tulis asal barang…" aria-label="Asal barang lainnya">
+                <div class="grid grid-cols-2 sm:grid-cols-[2fr_1fr_1fr] gap-3">
+                    <label class="block min-w-0 col-span-2 sm:col-span-1">
+                        <span class="label">No. NCR <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
+                        <input class="input w-full" x-model="n.ncr_no" maxlength="60" placeholder="mis. 156/NCR-SEF/XI/2026" :class="err(`ncrs.${k}.ncr_no`) && 'is-invalid'" :data-error="err(`ncrs.${k}.ncr_no`) ? 1 : null">
+                        <span class="field-err" x-text="err(`ncrs.${k}.ncr_no`)"></span>
+                    </label>
+                    <label class="block min-w-0">
+                        <span class="label">Waktu kerja mulai *</span>
+                        <input type="time" class="input w-full" x-model="n.start_time" :class="err(`ncrs.${k}.start_time`) && 'is-invalid'" :data-error="err(`ncrs.${k}.start_time`) ? 1 : null">
+                        <span class="field-err" x-text="err(`ncrs.${k}.start_time`)"></span>
+                    </label>
+                    <label class="block min-w-0">
+                        <span class="label">s/d *</span>
+                        <input type="time" class="input w-full" x-model="n.end_time" :class="err(`ncrs.${k}.end_time`) && 'is-invalid'" :data-error="err(`ncrs.${k}.end_time`) ? 1 : null">
+                        <span class="field-err" x-text="err(`ncrs.${k}.end_time`)"></span>
+                    </label>
                 </div>
-                <span class="field-err" x-text="err('source') || err('source_other')"></span>
+                <label class="block min-w-0">
+                    <span class="label">Uraian pekerjaan <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
+                    <input class="input w-full" x-model="n.description" maxlength="500" placeholder="mis. Repair buffing + poles, ex-downgrade potensi scratch / dent" :class="err(`ncrs.${k}.description`) && 'is-invalid'">
+                    <span class="field-err" x-text="err(`ncrs.${k}.description`)"></span>
+                </label>
             </div>
-        </div>
+        </template>
+        <span class="field-err" x-text="err('ncrs')"></span>
+        <button type="button" class="btn w-full sm:w-auto" style="border-style:dashed" @click="addNcr()"><x-icon name="plus" :size="16" />Tambah No. NCR</button>
 
-        <div class="grid grid-cols-1 sm:grid-cols-[1fr_2fr] gap-3">
-            <label class="block min-w-0">
-                <span class="label">No. NCR <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
-                <input class="input w-full" x-model="f.ncr_no" maxlength="60" placeholder="mis. 156/NCR-SEF/XI/2026" :class="err('ncr_no') && 'is-invalid'" :data-error="err('ncr_no') ? 1 : null">
-                <span class="field-err" x-text="err('ncr_no')"></span>
-            </label>
-            <label class="block min-w-0">
-                <span class="label">Uraian pekerjaan <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
-                <input class="input w-full" x-model="f.description" maxlength="500" placeholder="mis. Repair buffing + poles, ex-downgrade potensi scratch / dent" :class="err('description') && 'is-invalid'">
-                <span class="field-err" x-text="err('description')"></span>
-            </label>
-        </div>
+        @include('forms._photos', ['row' => 'f', 'label' => 'Foto laporan (opsional, maks. 10)'])
+        <span class="field-err" x-text="err('attachments')"></span>
     </div>
 
     <div class="card card-pad !py-3 text-[12.5px] flex items-start gap-1.5" style="color:var(--ink-2)">
@@ -96,17 +82,20 @@
             <div class="card-pad space-y-4">
                 <div class="grid grid-cols-2 lg:grid-cols-3 gap-3">
                     <div class="block min-w-0 col-span-2 lg:col-span-1">
-                        <span class="label">Customer *</span>
-                        @include('forms._customer_search', ['model' => 'it.customer', 'error' => '`items.${i}.customer`'])
+                        <span class="label">Customer * <span class="font-normal" style="color:var(--muted)">(cari No. PRO / customer di schedule)</span></span>
+                        @include('forms._schedule_search', ['target' => 'it', 'display' => 'it.customer', 'empty' => 'Cari No. PRO / customer', 'error' => '`items.${i}.customer`', 'manual' => 'customer', 'closed' => true])
                         <span class="field-err" x-text="err(`items.${i}.customer`)"></span>
                     </div>
-                    @foreach ([['order_no', 'No. order', 'mis. 452948'], ['spec', 'Spec', 'mis. JIS G3445'], ['material_code', 'Kode material', 'mis. TCB 23 BEA'], ['batch_no', 'No. batch', 'mis. 5262821-00']] as [$k, $l, $ph])
-                        <label class="block min-w-0">
-                            <span class="label">{{ $l }} <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
-                            <input class="input w-full" x-model="it.{{ $k }}" maxlength="60" placeholder="{{ $ph }}" :class="err(`items.${i}.{{ $k }}`) && 'is-invalid'">
-                            <span class="field-err" x-text="err(`items.${i}.{{ $k }}`)"></span>
-                        </label>
-                    @endforeach
+                    <label class="block min-w-0">
+                        <span class="label">No. batch *</span>
+                        <input class="input w-full" x-model="it.batch_no" maxlength="60" placeholder="mis. 5262821-00" :class="err(`items.${i}.batch_no`) && 'is-invalid'" :data-error="err(`items.${i}.batch_no`) ? 1 : null">
+                        <span class="field-err" x-text="err(`items.${i}.batch_no`)"></span>
+                    </label>
+                    <label class="block min-w-0">
+                        <span class="label">Kode material <span class="font-normal" style="color:var(--muted)">(opsional)</span></span>
+                        <input class="input w-full" x-model="it.material_code" maxlength="60" placeholder="mis. TCB 23 BEA" :class="err(`items.${i}.material_code`) && 'is-invalid'">
+                        <span class="field-err" x-text="err(`items.${i}.material_code`)"></span>
+                    </label>
                 </div>
 
                 <div class="grid grid-cols-3 sm:grid-cols-5 gap-2">
@@ -143,7 +132,7 @@
 
     <div>
         <button type="button" class="btn w-full sm:w-auto" style="border-style:dashed" @click="addItem()"><x-icon name="plus" :size="16" />Tambah baris</button>
-        <p class="text-[12px] mt-2" style="color:var(--muted)">Baris baru otomatis membawa customer, No. order, spec, kode material &amp; ukuran dari baris sebelumnya (bisa diganti).</p>
+        <p class="text-[12px] mt-2" style="color:var(--muted)">Baris baru otomatis membawa customer, kode material &amp; ukuran dari baris sebelumnya (bisa diganti). No. batch diisi per baris.</p>
     </div>
 
     <div class="sticky-bar -mx-4 lg:-mx-6 px-4 lg:px-6 py-3 flex flex-wrap items-center gap-x-3 gap-y-2">

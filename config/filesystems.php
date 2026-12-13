@@ -17,6 +17,19 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Evidence Photo Disk
+    |--------------------------------------------------------------------------
+    |
+    | Disk untuk foto bukti (attachments). "local" = storage/app/private,
+    | "r2" = Cloudflare R2. Pindahkan foto lama dengan `php artisan evidence:copy r2`
+    | sebelum mengganti nilai ini.
+    |
+    */
+
+    'evidence_disk' => env('EVIDENCE_DISK', 'local'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Filesystem Disks
     |--------------------------------------------------------------------------
     |
@@ -58,6 +71,33 @@ return [
             'use_path_style_endpoint' => env('AWS_USE_PATH_STYLE_ENDPOINT', false),
             'throw' => false,
             'report' => false,
+        ],
+
+        'r2' => [
+            'driver' => 's3',
+            'key' => env('R2_ACCESS_KEY_ID'),
+            'secret' => env('R2_SECRET_ACCESS_KEY'),
+            'region' => 'auto',
+            'bucket' => env('R2_BUCKET'),
+            'endpoint' => env('R2_ENDPOINT'),
+            'use_path_style_endpoint' => true,
+            'visibility' => 'private',
+            'throw' => false,
+            'report' => true,
+        ],
+
+        // Bucket R2 terpisah khusus backup database (php artisan db:backup). Kunci API sama dengan disk r2.
+        'r2_backup' => [
+            'driver' => 's3',
+            'key' => env('R2_ACCESS_KEY_ID'),
+            'secret' => env('R2_SECRET_ACCESS_KEY'),
+            'region' => 'auto',
+            'bucket' => env('R2_BACKUP_BUCKET') ?: env('R2_BUCKET'),
+            'endpoint' => env('R2_ENDPOINT'),
+            'use_path_style_endpoint' => true,
+            'visibility' => 'private',
+            'throw' => false,
+            'report' => true,
         ],
 
     ],

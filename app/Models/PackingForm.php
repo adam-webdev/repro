@@ -83,7 +83,7 @@ class PackingForm extends Model
             'Tanggal' => $this->form_date->format('d/m/Y'),
             'Shift' => $this->shift,
             'Area packing' => $this->areaLabel(),
-        ] + $this->substituteSnapshot();
+        ] + ($this->batch ? ['Batch' => $this->batch] : []) + $this->substituteSnapshot();
         $num = fn ($v) => $v !== null ? (float) $v : null;
         foreach ($this->checks as $c) {
             $p = 'Pengecekan #'.$c->seq.' ';

@@ -27,6 +27,9 @@
                 <a href="{{ route('forms.evaluation.day', $date->toDateString()) }}" class="btn"><x-icon name="arrow-left" :size="16" />Pilih area</a>
                 @if ($checks->isNotEmpty() && $user->hasRole('produksi'))
                     <a href="{{ route('forms.evaluation.area-export', [$date->toDateString(), $areaKey]) }}" class="btn"><x-icon name="download" :size="16" />Export Excel</a>
+                    @if ($checks->contains->usesCsMtm())
+                        <a href="{{ route('forms.evaluation.area-cs-export', [$date->toDateString(), $areaKey]) }}" class="btn"><x-icon name="download" :size="16" />Export CS MTM</a>
+                    @endif
                 @endif
                 @if ($canCreate && $area)
                     <a href="{{ route('forms.evaluation.create', ['date' => $date->toDateString(), 'area_id' => $area->id]) }}" class="btn btn-primary"><x-icon name="plus" :size="16" />Tambah pengecekan</a>
@@ -89,9 +92,16 @@
                                     <div class="sheet-pre"><span>Cust</span>@if ($c->customer && $user->hasRole('produksi'))<a href="{{ route('customers.show', $c->customer) }}" class="underline underline-offset-2">{{ $c->customer->name }}</a>@else{{ $c->customer?->name ?? '–' }}@endif</div>
                                     <div class="sheet-pre mt-1"><span>Size</span>{{ $c->dimension ?: '–' }}</div>
                                 </td>
-                                @foreach ($measures as [$k, $l])
-                                    <td class="text-right tabular-nums">{{ $n($c->{$k}) }}</td>
-                                @endforeach
+                                @if ($c->usesCsMtm())
+                                    @php $ng = \App\Services\CsMtmSheet::ngPoints($c->check_sheet); @endphp
+                                    <td colspan="{{ count($measures) }}" class="text-center">
+                                        <a href="#cs-{{ $c->id }}" class="conform {{ $ng ? 'ng' : 'ok' }} underline underline-offset-2">Check sheet CS MTM · {{ $ng ? count($ng).' NG' : 'OK semua' }}</a>
+                                    </td>
+                                @else
+                                    @foreach ($measures as [$k, $l])
+                                        <td class="text-right tabular-nums">{{ $n($c->{$k}) }}</td>
+                                    @endforeach
+                                @endif
                                 <td>@include('forms.evaluation._jigs_read')</td>
                                 <td>@include('forms.evaluation._ticks_read', ['g' => 'visual'])</td>
                                 <td class="text-right tabular-nums">{{ $c->actual_cutting !== null ? number_format($c->actual_cutting, 0, ',', '.') : '–' }}</td>
@@ -119,6 +129,27 @@
                 </table>
             </div>
         </div>
+
+        @if (($csChecks = $checks->filter->usesCsMtm())->isNotEmpty())
+            <div class="card overflow-hidden">
+                <div class="card-pad !py-3 border-b" style="border-color:var(--border)">
+                    <div class="card-title">Check sheet CS MTM</div>
+                    <div class="card-sub">{{ \App\Services\CsMtmSheet::PART_NAME }} · 01/CS/MTM/I/2023 · {{ $csChecks->count() }} pengecekan mesin EXSW</div>
+                </div>
+                <div class="divide-y" style="border-color:var(--border)">
+                    @foreach ($csChecks as $c)
+                        <details id="cs-{{ $c->id }}" class="group" open>
+                            <summary class="card-pad !py-3 cursor-pointer flex flex-wrap items-center gap-2 text-[13.5px]">
+                                <span class="font-semibold">{{ ($c->check_time ? substr($c->check_time, 0, 5) : '–').' · Shift '.$c->form->shift.' · '.$c->machine?->code.' · '.($c->form->user?->name ?? '–').' · '.($c->customer?->name ?? '–') }}</span>
+                                @php $ng = \App\Services\CsMtmSheet::ngPoints($c->check_sheet); @endphp
+                                <span class="conform {{ $ng ? 'ng' : 'ok' }}">{{ $ng ? 'NG: '.implode(', ', $ng) : 'OK semua' }}</span>
+                            </summary>
+                            <div class="px-4 pb-4">@include('forms.evaluation._cs_mtm_read')</div>
+                        </details>
+                    @endforeach
+                </div>
+            </div>
+        @endif
     @endif
 </div>
 </x-layouts.app>

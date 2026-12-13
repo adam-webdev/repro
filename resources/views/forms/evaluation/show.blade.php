@@ -13,7 +13,8 @@
 @endphp
 <div class="max-w-[1400px] mx-auto space-y-4">
     <div class="max-w-4xl">
-        @include('forms._show_header', ['kind' => 'Form Daily Supervisor · PDR/PP/13', 'editRoute' => 'forms.evaluation.edit', 'deleteRoute' => 'forms.evaluation.destroy', 'exportRoute' => 'forms.evaluation.export', 'exportLabel' => 'Export PDR/PP/13'])
+        @include('forms._show_header', ['kind' => 'Form Daily Supervisor · PDR/PP/13', 'editRoute' => 'forms.evaluation.edit', 'deleteRoute' => 'forms.evaluation.destroy', 'exportRoute' => 'forms.evaluation.export', 'exportLabel' => 'Export PDR/PP/13',
+            'extraExports' => $form->checks->contains->usesCsMtm() ? [[route('forms.evaluation.cs-export', $form), 'Export CS MTM']] : []])
     </div>
 
     <div class="card overflow-hidden">
@@ -60,9 +61,16 @@
                                 <div class="sheet-pre mt-1"><span>Size</span>{{ $c->dimension ?: '–' }}</div>
                             </td>
                             @if ($hasPlanning)<td class="tabular-nums">{{ $c->planned_start ? substr($c->planned_start, 0, 5) : '–' }}</td>@endif
-                            @foreach ($measures as [$k, $l])
-                                <td class="text-right tabular-nums">{{ $n($c->{$k}) }}</td>
-                            @endforeach
+                            @if ($c->usesCsMtm())
+                                @php $ng = \App\Services\CsMtmSheet::ngPoints($c->check_sheet); @endphp
+                                <td colspan="{{ count($measures) }}" class="text-center">
+                                    <a href="#cs-{{ $c->id }}" class="conform {{ $ng ? 'ng' : 'ok' }} underline underline-offset-2">Check sheet CS MTM · {{ $ng ? count($ng).' NG' : 'OK semua' }}</a>
+                                </td>
+                            @else
+                                @foreach ($measures as [$k, $l])
+                                    <td class="text-right tabular-nums">{{ $n($c->{$k}) }}</td>
+                                @endforeach
+                            @endif
                             <td>@include('forms.evaluation._jigs_read')</td>
                             <td>@include('forms.evaluation._ticks_read', ['g' => 'visual'])</td>
                             <td class="text-right tabular-nums">{{ $c->actual_cutting !== null ? number_format($c->actual_cutting, 0, ',', '.') : '–' }}</td>
@@ -76,6 +84,27 @@
             </table>
         </div>
     </div>
+
+    @if (($csChecks = $form->checks->filter->usesCsMtm())->isNotEmpty())
+        <div class="card overflow-hidden">
+            <div class="card-pad !py-3 border-b" style="border-color:var(--border)">
+                <div class="card-title">Check sheet CS MTM</div>
+                <div class="card-sub">{{ \App\Services\CsMtmSheet::PART_NAME }} · 01/CS/MTM/I/2023 · {{ $csChecks->count() }} pengecekan mesin EXSW</div>
+            </div>
+            <div class="divide-y" style="border-color:var(--border)">
+                @foreach ($csChecks as $c)
+                    <details id="cs-{{ $c->id }}" class="group" open>
+                        <summary class="card-pad !py-3 cursor-pointer flex flex-wrap items-center gap-2 text-[13.5px]">
+                            <span class="font-semibold">{{ '#'.$c->seq.' · '.($c->check_time ? substr($c->check_time, 0, 5) : '–').' · '.$c->machine?->code.' · '.($c->customer?->name ?? '–') }}</span>
+                            @php $ng = \App\Services\CsMtmSheet::ngPoints($c->check_sheet); @endphp
+                            <span class="conform {{ $ng ? 'ng' : 'ok' }}">{{ $ng ? 'NG: '.implode(', ', $ng) : 'OK semua' }}</span>
+                        </summary>
+                        <div class="px-4 pb-4">@include('forms.evaluation._cs_mtm_read')</div>
+                    </details>
+                @endforeach
+            </div>
+        </div>
+    @endif
 
     <div class="max-w-4xl space-y-4">
         @if (auth()->user()->role !== 'karu')

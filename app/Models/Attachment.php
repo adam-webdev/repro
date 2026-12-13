@@ -2,15 +2,42 @@
 
 namespace App\Models;
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
 
-/** Foto bukti. File di storage/app/private/evidence, hanya bisa dibuka lewat route yang dicek login. */
+/**
+ * Foto bukti. File di disk filesystems.evidence_disk (storage/app/private atau Cloudflare R2) dengan key evidence/Y/m/...,
+ * hanya bisa dibuka lewat route yang dicek login.
+ */
 class Attachment extends Model
 {
     protected $guarded = [];
 
     /** attachments.purpose untuk foto pengecekan visual pipa (Form Daily Supervisor). */
     public const VISUAL_PIPE = 'visual_pipe';
+
+    /** Disk penyimpanan foto bukti yang aktif (EVIDENCE_DISK). */
+    public static function disk(): Filesystem
+    {
+        return Storage::disk(config('filesystems.evidence_disk'));
+    }
+
+    /**
+     * Disk tempat file foto ini berada: disk aktif, atau disk local bila foto lama belum dipindah
+     * (masa peralihan sebelum `evidence:copy` selesai). Null bila file tidak ada di mana pun.
+     */
+    public function storedOn(): ?Filesystem
+    {
+        foreach (array_unique([config('filesystems.evidence_disk'), 'local']) as $name) {
+            $disk = Storage::disk($name);
+            if ($this->path && $disk->exists($this->path)) {
+                return $disk;
+            }
+        }
+
+        return null;
+    }
 
     public function attachable()
     {

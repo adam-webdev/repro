@@ -23,6 +23,9 @@
     $u = auth()->user();
     $sections = [
         [null, [['dashboard', 'Dashboard', 'layout-dashboard', 'dashboard', true]]],
+        ['Planning', [
+            ['schedules.index', 'Schedule produksi', 'calendar-days', 'schedules.*', $u->hasRole('karu', 'produksi')],
+        ]],
         ['Form karu', [
             ['forms.monitoring', 'Monitoring karu', 'activity', 'forms.monitoring*', $u->hasRole('karu', 'produksi')],
             ['forms.production.index', 'Form rekapan', 'clipboard-list', 'forms.production.*', $u->hasRole('karu', 'produksi')],

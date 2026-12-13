@@ -66,6 +66,29 @@
                 </a>
             @endif
         </div>
+
+        {{-- Packing: Form Verifikasi Quantity Hasil Packing (PRD/PP/27) --}}
+        <div class="relative h-full">
+            <a href="{{ route('forms.packing-verification.day', $date->toDateString()) }}"
+               class="card h-full flex flex-col items-center justify-center text-center gap-2 p-6 min-h-[230px] transition hover:-translate-y-0.5 hover:shadow-lg focus-visible:outline-2 {{ $packing['forms'] ? '' : 'opacity-75' }}"
+               style="{{ $packing['forms'] ? 'border-color:var(--ink-2)' : '' }}">
+                <span class="grid place-items-center w-14 h-14 rounded-2xl" style="background:var(--surface-2)"><x-icon name="package" :size="26" /></span>
+                <span class="text-[22px] font-semibold leading-tight">Packing</span>
+                @if ($packing['forms'])
+                    <span class="chip chip-ok">{{ $packing['forms'] }} form · {{ $n($packing['boxes']) }} box</span>
+                    <span class="text-[12.5px]" style="color:var(--ink-2)">Shift {{ implode(', ', $packing['shifts']) }} · Qty {{ $n($packing['qty']) }} pcs</span>
+                @else
+                    <span class="chip chip-muted">Belum ada verifikasi</span>
+                @endif
+                @include('forms.evaluation._card_times', ['last' => $packing['last']])
+            </a>
+            @if ($canCreate)
+                <a href="{{ route('forms.packing-verification.create', ['date' => $date->toDateString()]) }}"
+                   class="icon-btn absolute top-3 right-3 z-10" title="Isi verifikasi packing" aria-label="Isi verifikasi packing">
+                    <x-icon name="plus" :size="18" />
+                </a>
+            @endif
+        </div>
     </div>
 
 </div>

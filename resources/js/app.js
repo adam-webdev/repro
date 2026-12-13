@@ -101,10 +101,57 @@ function base(t, extra = {}) {
     };
 }
 
+/* Tanggal panjang untuk judul unduhan: "01–30 November 2026", "24 Oktober – 22 November 2026" */
+const MONTHS_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const fmtRangeLong = (from, to) => {
+    if (!from || !to) return '';
+    const [y1, m1, d1] = from.split('-'), [y2, m2, d2] = to.split('-');
+    if (from === to) return `${d1} ${MONTHS_FULL[+m1 - 1]} ${y1}`;
+    if (y1 === y2 && m1 === m2) return `${d1}–${d2} ${MONTHS_FULL[+m1 - 1]} ${y1}`;
+    if (y1 === y2) return `${d1} ${MONTHS_FULL[+m1 - 1]} – ${d2} ${MONTHS_FULL[+m2 - 1]} ${y2}`;
+    return `${d1} ${MONTHS_FULL[+m1 - 1]} ${y1} – ${d2} ${MONTHS_FULL[+m2 - 1]} ${y2}`;
+};
+const DOWNLOAD_ICON = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>';
+
+/* Unduh grafik sebagai PNG dengan judul di atas gambar (judul di kartu tidak ikut terekam oleh ApexCharts). */
+async function downloadChartPng(chart, title) {
+    const t = theme(), scale = 2;
+    const { imgURI } = await chart.dataURI({ scale });
+    const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = reject; i.src = imgURI; });
+    const pad = 16 * scale, size = 15 * scale, lineH = 21 * scale;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.font = `600 ${size}px 'Geist Variable', ui-sans-serif, system-ui, sans-serif`;
+    // judul dibungkus per kata bila lebih lebar dari gambar
+    const lines = [];
+    let line = '';
+    for (const word of title.split(' ')) {
+        const next = line ? line + ' ' + word : word;
+        if (line && ctx.measureText(next).width > img.width - pad * 2) { lines.push(line); line = word; } else { line = next; }
+    }
+    lines.push(line);
+    const head = pad + lines.length * lineH + pad / 2;
+    canvas.width = img.width;
+    canvas.height = img.height + head;
+    ctx.fillStyle = t.surface;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.font = `600 ${size}px 'Geist Variable', ui-sans-serif, system-ui, sans-serif`;
+    ctx.fillStyle = t.ink;
+    ctx.textBaseline = 'top';
+    lines.forEach((l, i) => ctx.fillText(l, pad, pad + i * lineH));
+    ctx.drawImage(img, 0, head);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = title.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim() + '.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
 /* ------------------------------------------------------------------ komponen dashboard */
 Alpine.data('dashboard', (cfg) => ({
     cfg,
-    f: { from: cfg.filters.from, to: cfg.filters.to, period: cfg.filters.period, shift: '', area_id: '', building: '', machine_ids: [] },
+    f: { from: cfg.filters.from, to: cfg.filters.to, period: cfg.filters.period, shift: '', area_id: '', building: '', processes: [], machine_ids: [] },
     initial: null,
     d: null,
     loading: false,
@@ -114,6 +161,10 @@ Alpine.data('dashboard', (cfg) => ({
     sort: { key: 'ok', dir: -1 },
     reqId: 0,
     dt: { open: false, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'trend', data: null, reqId: 0 },
+    // rincian di bawah grafik Cutting time per mesin: selalu tampil (semua mesin terfilter, atau satu mesin yang diklik)
+    dm: { open: false, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'machine', data: null, reqId: 0 },
+    // KPI Repro (KPI Dept dari data import, KPI Individu dari Form Rekapan karu)
+    kp: { type: 'dept', area_id: '', user_id: '', month: (cfg.maxDate || '').slice(0, 7), data: null, loading: false, error: '', reqId: 0 },
     // filter area & mesin milik grafik Hasil produksi / Yield (di luar filter utama)
     cf: { production: { area_id: '', machine_id: '' }, yield: { area_id: '', machine_id: '' } },
     cdata: { production: null, yield: null },
@@ -143,6 +194,7 @@ Alpine.data('dashboard', (cfg) => ({
             const { machine_id: oldMachine, ...rest } = saved.f; // format lama: satu mesin
             Object.assign(this.f, rest);
             if (!Array.isArray(this.f.machine_ids)) this.f.machine_ids = oldMachine ? [String(oldMachine)] : [];
+            this.f.processes = (Array.isArray(this.f.processes) ? this.f.processes : []).filter(p => (cfg.processes || []).some(o => o.key === p));
             // area / mesin yang sudah tidak ada (mis. Area 04 digabung ke Area 03) kembali ke "Semua"
             if (this.f.area_id && !cfg.machines.some(m => String(m.area_id) === String(this.f.area_id))) this.f.area_id = '';
             this.f.machine_ids = this.f.machine_ids.map(String).filter(id => cfg.machines.some(m => String(m.id) === id));
@@ -151,6 +203,7 @@ Alpine.data('dashboard', (cfg) => ({
             if (saved.preset && saved.preset !== 'custom') return this.applyPreset(saved.preset);
         }
         this.load();
+        if (cfg.kpiEndpoint) this.loadKpi();
     },
     storeKey() { return 'filters:' + (cfg.mode || 'dashboard'); },
     loadSaved() {
@@ -176,7 +229,49 @@ Alpine.data('dashboard', (cfg) => ({
     badge(v, good, warn) { if (v === null) return 'chip-muted'; return v >= good ? 'chip-ok' : (v >= warn ? 'chip-warn' : 'chip-crit'); },
     isFiltered() { return JSON.stringify(this.f) !== JSON.stringify(this.initial); },
     machineOptions() {
-        return cfg.machines.filter(m => (!this.f.area_id || String(m.area_id) === String(this.f.area_id)) && (!this.f.building || m.building === this.f.building));
+        return cfg.machines.filter(m => (!this.f.area_id || String(m.area_id) === String(this.f.area_id)) && (!this.f.building || m.building === this.f.building)
+            && (!this.f.processes.length || this.processTypes().includes(m.type)));
+    },
+    /* jenis mesin milik proses terpilih, mis. Circle = CUTC, CUTH, CUTS */
+    processTypes() {
+        return (cfg.processes || []).filter(p => this.f.processes.includes(p.key)).flatMap(p => p.types);
+    },
+    toggleProcess(key) {
+        this.f.processes = this.f.processes.includes(key) ? this.f.processes.filter(x => x !== key) : [...this.f.processes, key];
+        // mesin yang dicentang tapi bukan proses terpilih dilepas
+        const allowed = this.machineOptions().map(m => String(m.id));
+        this.f.machine_ids = this.f.machine_ids.filter(id => allowed.includes(id));
+    },
+    processLabel() {
+        const names = this.f.processes.map(k => (cfg.processes || []).find(p => p.key === k)?.label || k);
+        if (!names.length) return 'Semua';
+        return names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2}`;
+    },
+    /* Cakupan filter utama untuk judul: "Mesin CUTP-506 & CUTP-507", "Mesin Haven Area 03", "Mesin Area 02", "Semua Mesin" */
+    scopeText({ areaId = this.f.area_id, machineIds = this.f.machine_ids } = {}) {
+        const codes = machineIds.map(id => cfg.machines.find(m => String(m.id) === String(id))?.code).filter(Boolean);
+        const area = this.areaName(areaId);
+        const procs = this.f.processes.map(k => (cfg.processes || []).find(p => p.key === k)?.label || k);
+        let text;
+        if (codes.length) text = 'Mesin ' + (codes.length <= 4 ? codes.join(' & ') : `${codes.slice(0, 4).join(', ')} +${codes.length - 4} mesin`);
+        else if (procs.length) text = 'Mesin ' + procs.join(' & ') + (area ? ' ' + area : '');
+        else text = area ? 'Mesin ' + area : 'Semua Mesin';
+        if (this.f.building) text += ' ' + this.f.building;
+        if (this.f.shift) text += ' Shift ' + this.f.shift;
+        return text;
+    },
+    /* Judul gambar unduhan per grafik, mis. "Grafik Pareto DT Top 10 Mesin CUTP-506 & CUTP-507 Periode 01–30 November 2026" */
+    chartTitle(id) {
+        const names = {
+            'ch-cutting-machine': 'Grafik Cutting Time', 'ch-production': 'Grafik Hasil Produksi', 'ch-yield': 'Grafik Yield & Cutting Time',
+            'ch-downtime-trend': 'Grafik Tren Set Up & Downtime', 'ch-downtime-cat': 'Grafik Komposisi Set Up & Downtime',
+            'ch-downtime-pareto': 'Grafik Pareto DT Top 10', 'ch-defect-pareto': 'Grafik Pareto Reject Top 10', 'ch-nc': 'Grafik Penyebab NC',
+            'ch-shift': 'Grafik Perbandingan Shift', 'ch-area': 'Grafik Perbandingan Area', 'ch-customers': 'Grafik Customer Teratas',
+        };
+        const chart = { 'ch-production': 'production', 'ch-yield': 'yield' }[id];
+        const c = chart && this.hasChartFilter(chart) ? this.cf[chart] : null;
+        const scope = c ? this.scopeText({ areaId: c.area_id, machineIds: c.machine_id ? [c.machine_id] : [] }) : this.scopeText();
+        return `${names[id] || 'Grafik'} ${scope} Periode ${fmtRangeLong(this.f.from, this.f.to)}`;
     },
     toggleMachine(id) {
         id = String(id);
@@ -190,7 +285,7 @@ Alpine.data('dashboard', (cfg) => ({
     areaName(id) { return cfg.areas.find(a => String(a.id) === String(id))?.name || ''; },
     /* Parameter URL: array mesin dikirim sebagai "1,2,3" */
     query(extra = {}) {
-        const params = { ...this.f, machine_ids: this.f.machine_ids.join(','), ...extra };
+        const params = { ...this.f, machine_ids: this.f.machine_ids.join(','), processes: this.f.processes.join(','), ...extra };
         return new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v !== null && v !== undefined));
     },
     reset() { this.f = JSON.parse(JSON.stringify(this.initial)); this.preset = '30d'; this.load(); },
@@ -253,8 +348,9 @@ Alpine.data('dashboard', (cfg) => ({
             this.f.period = data.filters.period;
             this.$nextTick(() => this.renderAll());
             ['production', 'yield'].forEach(k => this.hasChartFilter(k) && this.loadChart(k));
-            // filter berubah: rincian ikut periode baru
+            // filter berubah: rincian ikut periode baru; rincian di bawah cutting time kembali ke semua mesin terfilter
             if (this.dt.open) this.openDowntime(this.dt.key, { machine: this.dt.machine, reason: this.dt.reason, anchor: this.dt.anchor, scroll: false });
+            this.openDowntime(this.dm.key || 'downtime', { anchor: 'machine', scroll: false });
         } finally {
             if (id === this.reqId) this.loading = false;
         }
@@ -280,8 +376,12 @@ Alpine.data('dashboard', (cfg) => ({
                 info: '<b>Reject %</b> = pcs reject ÷ total pcs cutting × 100. Makin kecil makin bagus.' },
             { key: 'cut', label: 'Cutting time', hint: '% jam kerja', value: this.pct(k.cutting_pct), sub: `Capaian ${this.pct(k.achievement)}`, ...delta(k.cutting_pct, p.cutting_pct, true, true),
                 info: '<b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100.<br><b>Capaian</b> = kapasitas cutting ÷ kapasitas × 100.' },
-            { key: 'dt', label: 'Downtime', hint: 'jam', value: fmt(k.downtime_hours, 0) + ' j', sub: `${k.machines || 0} mesin · ${k.days || 0} hari`, ...delta(k.downtime_hours, p.downtime_hours, false),
-                info: '<b>Downtime</b> = total menit downtime ÷ 60 (jam).<br><b>Mesin / hari</b> = jumlah mesin &amp; tanggal yang punya data.' },
+            { key: 'dt', label: 'Downtime', hint: 'jam · frekuensi', value: fmt(k.downtime_hours, 0) + ' j', sub: `${k.machines || 0} mesin · ${k.days || 0} hari`, ...delta(k.downtime_hours, p.downtime_hours, false),
+                extra: { text: `${fmt(k.downtime_freq)}× kejadian`, ...delta(k.downtime_freq, p.downtime_freq, false) },
+                info: '<b>Downtime</b> = total menit kolom kelompok Downtime di sheet DT ÷ 60 (jam), tanpa Set Up.<br><b>Frekuensi</b> = jumlah kejadian downtime (tiap kolom DT yang terisi per mesin, shift &amp; hari).<br><b>Mesin / hari</b> = jumlah mesin &amp; tanggal yang punya data.' },
+            { key: 'setup', label: 'Set Up', hint: 'jam · frekuensi', value: fmt(k.setup_hours, 0) + ' j', sub: '', ...delta(k.setup_hours, p.setup_hours, false),
+                extra: { text: `${fmt(k.setup_freq)}× kejadian`, ...delta(k.setup_freq, p.setup_freq, false) },
+                info: '<b>Set Up</b> = total menit Set Up (kolom kelompok Set Up di sheet DT) ÷ 60 (jam).<br><b>Frekuensi</b> = jumlah kejadian Set Up (tiap kolom Set Up yang terisi per mesin, shift &amp; hari).' },
         ];
     },
 
@@ -305,6 +405,10 @@ Alpine.data('dashboard', (cfg) => ({
         if (!el) return;
         if (this.charts[id]) { this.charts[id].destroy(); }
         el.innerHTML = '';
+        if (options.chart?.toolbar?.show !== false) {
+            options.chart.toolbar = { ...options.chart.toolbar, tools: { ...options.chart.toolbar.tools, download: false,
+                customIcons: [{ icon: DOWNLOAD_ICON, title: 'Unduh gambar (PNG) dengan judul', class: 'chart-dl', click: () => downloadChartPng(this.charts[id], this.chartTitle(id)) }] } };
+        }
         this.charts[id] = new ApexCharts(el, options);
         this.charts[id].render();
     },
@@ -442,8 +546,9 @@ Alpine.data('dashboard', (cfg) => ({
      */
     async openDowntime(key, { bucket = null, reason = null, machine = null, anchor = 'trend', scroll = true } = {}) {
         if (!['setup', 'downtime'].includes(key)) return; // cutting time tidak punya rincian penyebab
-        const id = ++this.dt.reqId;
-        Object.assign(this.dt, {
+        const s = anchor === 'machine' ? this.dm : this.dt;
+        const id = ++s.reqId;
+        Object.assign(s, {
             open: true, loading: true, key, bucket, reason, machine, anchor, data: null,
             name: { setup: 'Set Up', downtime: 'Downtime' }[key] || key, color: this.categoryColors(theme())[key],
         });
@@ -452,29 +557,82 @@ Alpine.data('dashboard', (cfg) => ({
         qs.set('category', key);
         if (bucket) qs.set('bucket', bucket);
         if (reason) qs.set('reason', reason);
-        if (machine) { qs.set('machine_id', machine.id); qs.delete('machine_ids'); qs.delete('area_id'); }
+        if (machine) { qs.set('machine_id', machine.id); qs.delete('machine_ids'); qs.delete('area_id'); qs.delete('processes'); }
         try {
             const res = await fetch(cfg.detailEndpoint + '?' + qs, { headers: { Accept: 'application/json' } });
             const data = await res.json();
-            if (id === this.dt.reqId) this.dt.data = data;
+            if (id === s.reqId) s.data = data;
         } finally {
-            if (id === this.dt.reqId) this.dt.loading = false;
+            if (id === s.reqId) s.loading = false;
         }
     },
-    dtTitle() {
-        const what = this.dt.reason || this.dt.data?.category || this.dt.name;
-        return 'Rincian ' + what + (this.dt.machine ? ' · mesin ' + this.dt.machine.code : '') + ' · ' + this.dtRange();
+    dtTitle(s = this.dt) {
+        const what = s.reason || s.data?.category || s.name;
+        const scope = s.machine ? 'mesin ' + s.machine.code : (s.anchor === 'machine' ? this.scopeText() : '');
+        return 'Rincian ' + what + (scope ? ' · ' + scope : '') + ' · ' + this.dtRange(s);
     },
-    dtSub() {
-        const r = this.dt.data;
+    dtSub(s = this.dt) {
+        const r = s.data;
         if (!r) return '';
-        if (this.dt.reason) return `Total ${fmt(r.total_hours, 1)} jam · ${r.machines.length} mesin · kelompok ${r.category}`;
+        if (s.reason) return `Total ${fmt(r.total_hours, 1)} jam · ${r.machines.length} mesin · kelompok ${r.category}`;
         return `Total ${fmt(r.total_hours, 1)} jam · ${r.reasons.length} penyebab (kolom sheet DT)`;
     },
-    dtRange() {
-        const r = this.dt.data;
-        if (!r) return this.dt.bucket ? periodLabel(this.dt.bucket, this.f.period) : 'seluruh periode filter';
+    dtRange(s = this.dt) {
+        const r = s.data;
+        if (!r) return s.bucket ? periodLabel(s.bucket, this.f.period) : 'seluruh periode filter';
         return r.from === r.to ? fmtDate(r.from) : `${fmtDate(r.from)} – ${fmtDate(r.to)}`;
+    },
+    /* rata-rata menit per kejadian, mis. 7,4 jam ÷ 59× = 7,5 menit */
+    avgPerEvent(minutes, n) { return n ? fmt(minutes / n, 1) + ' mnt/kejadian' : '-'; },
+
+    // ---------- KPI Repro
+    kpiKarus() { return cfg.karus || []; },
+    async loadKpi() {
+        if (!cfg.kpiEndpoint || !this.kp.month) return;
+        if (this.kp.type === 'individu' && !this.kp.user_id) { this.kp.data = null; this.kp.error = ''; return; }
+        const id = ++this.kp.reqId;
+        this.kp.loading = true;
+        this.kp.error = '';
+        const qs = new URLSearchParams(Object.entries({ type: this.kp.type, month: this.kp.month, area_id: this.kp.area_id, user_id: this.kp.type === 'individu' ? this.kp.user_id : '' })
+            .filter(([, v]) => v !== '' && v !== null && v !== undefined));
+        try {
+            const res = await fetch(cfg.kpiEndpoint + '?' + qs, { headers: { Accept: 'application/json' } });
+            const data = await res.json();
+            if (id !== this.kp.reqId) return;
+            if (!res.ok) { this.kp.data = null; this.kp.error = Object.values(data.errors || {})[0]?.[0] || 'KPI gagal dimuat.'; return; }
+            this.kp.data = data;
+        } catch (e) {
+            if (id === this.kp.reqId) this.kp.error = 'Koneksi terputus, coba lagi.';
+        } finally {
+            if (id === this.kp.reqId) this.kp.loading = false;
+        }
+    },
+    kpiTitle() {
+        const [y, m] = (this.kp.month || '').split('-');
+        const month = y ? `${MONTHS_FULL[+m - 1]} ${y}` : '';
+        const area = this.areaName(this.kp.area_id) || 'Semua area';
+        if (this.kp.type === 'individu') {
+            const karu = this.kpiKarus().find(k => String(k.id) === String(this.kp.user_id))?.name || '';
+            return ['KPI Karu', area, karu, month].filter(Boolean).join(' · ');
+        }
+        return ['KPI Dept', area, month].join(' · ');
+    },
+    kpiCards() {
+        const c = this.kp.data?.current || {}, p = this.kp.data?.previous || {};
+        const delta = (cur, prev, higherIsGood, unit) => {
+            if (cur === null || cur === undefined || prev === null || prev === undefined) return { delta: null };
+            const diff = cur - prev;
+            return { delta: diff, good: higherIsGood ? diff >= 0 : diff <= 0, deltaText: `${diff >= 0 ? '▲' : '▼'} ${fmt(Math.abs(diff), unit === '%' ? 2 : 1)}${unit === '%' ? ' poin' : ''}` };
+        };
+        return [
+            { key: 'prod', label: 'Produktivitas', unit: 'pcs/jam', value: c.productivity === null ? '-' : fmt(c.productivity, 1), ...delta(c.productivity, p.productivity, true, 'pcs'),
+                formula: 'Total output ÷ total jam kerja', detail: `${fmt(c.output)} pcs ÷ ${fmt(c.working_hours, 1)} jam` },
+            // KPI Dept & Individu: waktu kerja − cutting time (jam di luar cutting: set up, bongkar, downtime), makin kecil makin baik
+            { key: 'cut', label: 'Cutting time', unit: 'jam (waktu kerja − cutting)', value: c.cutting_gap_hours == null ? '-' : fmt(c.cutting_gap_hours, 1), ...delta(c.cutting_gap_hours, p.cutting_gap_hours, false, 'jam'),
+                formula: 'Total waktu kerja − total cutting time', detail: `${fmt(c.working_hours, 1)} jam − ${fmt(c.cutting_hours, 1)} jam` },
+            { key: 'defect', label: 'Defect ratio', unit: '% NG', value: c.defect_ratio === null ? '-' : fmt(c.defect_ratio, 2) + '%', ...delta(c.defect_ratio, p.defect_ratio, false, '%'),
+                formula: 'Total NG ÷ total cutting × 100', detail: `${fmt(c.ng)} pcs NG ÷ ${fmt(c.total)} pcs cutting` },
+        ];
     },
 
     renderDowntimeCat() {
@@ -515,11 +673,11 @@ Alpine.data('dashboard', (cfg) => ({
             dataLabels: { enabled: true, textAnchor: 'start', offsetX: 8, style: { fontSize: '11px', fontWeight: 500, colors: [t.ink2] },
                 formatter: (v, o) => {
                     const r = rows[o.dataPointIndex], m = machineText(r, 2);
-                    if (mobile) return `${fmt(v, dec)} ${unit}`;
-                    return `${fmt(v, dec)} ${unit} · ${fmt(r.share, 0)}%` + (m ? ` · ${m}` : '');
+                    if (mobile) return `${fmt(v, dec)} ${unit} · kum ${fmt(r.cumulative, 0)}%`;
+                    return `${fmt(v, dec)} ${unit} · ${fmt(r.share, 0)}% · kum ${fmt(r.cumulative, 0)}%` + (m ? ` · ${m}` : '');
                 } },
             xaxis: { categories: rows.map(r => r.name), labels: { formatter: v => short(v) }, axisBorder: { show: false }, axisTicks: { show: false },
-                min: 0, max: niceCeil(Math.max(...rows.map(r => r[field])) * (mobile ? 1.3 : (rows[0].machines ? 1.9 : 1.35))), tickAmount: mobile ? 2 : 4 },
+                min: 0, max: niceCeil(Math.max(...rows.map(r => r[field])) * (mobile ? 1.6 : (rows[0].machines ? 2.3 : 1.6))), tickAmount: mobile ? 2 : 4 },
             yaxis: { labels: { maxWidth: mobile ? 110 : 190, style: { fontSize: mobile ? '11px' : '12px', colors: t.ink2 } } },
             grid: { borderColor: t.grid, xaxis: { lines: { show: true } }, yaxis: { lines: { show: false } } },
             legend: { show: false },
@@ -651,32 +809,44 @@ Alpine.data('dashboard', (cfg) => ({
 }));
 
 /* ------------------------------------------------------------------ monitoring karu (Monitoring Daily) */
-/* Palet papan Monitoring Daily: selalu gelap seperti layar monitor produksi (gambar referensi). */
+/* Palet papan Monitoring Daily: mengikuti tema aplikasi (terang / gelap) dengan warna aksen papan. */
 function boardTheme() {
+    const d = isDark();
     return {
-        mode: 'dark', series: SERIES.dark, ink: '#f1f5f9', ink2: '#cbd5e1', muted: '#94a3b8', grid: '#24314f', axis: '#33415f',
-        surface: '#121a2e', other: OTHER_GRAY.dark, empty: '#1c2742',
-        teal: '#5ee6b4', blue: '#60a5fa', gold: '#f5b301', pink: '#f472b6', good: '#22c55e', bad: '#ef4444',
+        ...theme(),
+        teal: d ? '#3ccf9b' : '#13956a', blue: d ? '#60a5fa' : '#2a78d6', gold: d ? '#f5b301' : '#d98a00', pink: d ? '#f472b6' : '#d6457f',
+        green: d ? '#86d46b' : '#5aa83a', good: d ? '#22c55e' : '#13956a', bad: d ? '#ef4444' : '#d9443f',
     };
 }
 
 Alpine.data('monitoringDaily', (cfg) => ({
-    f: { group: cfg.filters.group || '', date: cfg.filters.date, shift: cfg.filters.shift ? String(cfg.filters.shift) : '' },
+    f: { groups: cfg.filters.groups || [], area_id: cfg.filters.area_id ? String(cfg.filters.area_id) : '', date: cfg.filters.date, shift: cfg.filters.shift ? String(cfg.filters.shift) : '' },
     initial: null,
     d: null,
     loading: false,
     charts: {},
     reqId: 0,
+    full: null, // id grafik yang sedang dibuka layar penuh
 
     init() {
-        this.initial = { group: '', date: cfg.today, shift: '' };
+        this.initial = { groups: [], area_id: '', date: cfg.today, shift: '' };
         window.addEventListener('theme-changed', () => this.renderAll());
+        window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.full) this.toggleFull(this.full); });
+        let resizeTimer;
+        window.addEventListener('resize', () => { if (!this.full) return; clearTimeout(resizeTimer); resizeTimer = setTimeout(() => this.renderAll(), 200); });
         // Filter terakhir dipakai lagi saat kembali ke halaman ini (sampai user menekan Reset).
         try {
             const saved = JSON.parse(localStorage.getItem('filters:monitoring-daily') || 'null');
-            if (saved) Object.assign(this.f, saved);
+            if (saved) {
+                // filter lama (satu grup) ikut dipakai sebagai pilihan grup
+                if (saved.group !== undefined) { saved.groups = saved.group ? [saved.group] : []; delete saved.group; }
+                Object.assign(this.f, saved);
+            }
         } catch (e) {}
         this.load();
+    },
+    toggleGroup(g) {
+        this.f.groups = this.f.groups.includes(g) ? this.f.groups.filter(x => x !== g) : [...this.f.groups, g];
     },
     isFiltered() { return JSON.stringify(this.f) !== JSON.stringify(this.initial); },
     reset() { this.f = { ...this.initial }; this.load(); },
@@ -686,7 +856,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
         const [y, m, d] = s.split('-');
         return `${d}-${m}-${y}`;
     },
-    groupShort() { return this.d ? (this.d.filters.group || 'semua mesin') : ''; },
+    groupShort() { return this.d ? [this.d.group_label, this.d.area_label].filter(Boolean).join(' · ') : ''; },
 
     async load() {
         try {
@@ -695,7 +865,11 @@ Alpine.data('monitoringDaily', (cfg) => ({
         } catch (e) {}
         const id = ++this.reqId;
         this.loading = true;
-        const qs = new URLSearchParams(Object.entries(this.f).filter(([, v]) => v !== '' && v !== null));
+        const qs = new URLSearchParams();
+        Object.entries(this.f).forEach(([k, v]) => {
+            if (Array.isArray(v)) v.forEach(x => qs.append(k + '[]', x));
+            else if (v !== '' && v !== null) qs.set(k, v);
+        });
         try {
             const res = await fetch(cfg.endpoint + '?' + qs, { headers: { Accept: 'application/json' } });
             const data = await res.json();
@@ -714,17 +888,25 @@ Alpine.data('monitoringDaily', (cfg) => ({
         return [
             { key: 'pc', label: 'Total PC', value: fmt(k.total_pc), change: c.total_pc ?? null, sub: 'vs kemarin',
                 info: '<b>Total PC</b> = Hasil OK + Reject + Hasil NC semua mesin.' },
-            { key: 'eff', label: 'Efficiency', value: has(k.efficiency) ? fmt(k.efficiency, 0) + '%' : '-', change: c.efficiency ?? null, sub: 'Act ÷ Std',
-                info: '<b>Efficiency</b> = Total pcs ÷ Std pcs × 100.<br><b>Std pcs</b> = Std output (pcs/jam) × Waktu kerja (jam). PRO tanpa Std output tidak ikut dihitung.' },
-            { key: 'prod', label: 'Productivity', value: has(k.productivity) ? fmt(k.productivity, 0) + '%' : '-', change: c.productivity ?? null,
-                sub: k.planned_qty ? `plan ${short(k.planned_qty)}` : 'belum ada planning',
-                info: '<b>Productivity</b> = Total PC ÷ jumlah Qty planning × 100.' },
+            { key: 'cut', label: 'Cutting time', value: has(k.cutting_pct) ? fmt(k.cutting_pct, 0) + '%' : '-', change: c.cutting_pct ?? null, sub: 'vs kemarin',
+                info: '<b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100.<br><b>Cutting time</b> = Jam kerja − (Downtime + Set Up + Bongkar).' },
+            { key: 'pch', label: 'PC / jam', value: has(k.pcs_per_hour) ? fmt(k.pcs_per_hour, 0) : '-', change: c.pcs_per_hour ?? null,
+                sub: k.work_minutes ? `jam kerja ${fmt(k.work_minutes / 60, 1)} jam` : 'belum ada jam kerja',
+                info: '<b>PC / jam</b> = Total output (Total PC) ÷ Jam kerja (jam).' },
         ];
     },
 
+    /* Perbesar satu grafik ke layar penuh (grafik kecil di baris 3 kolom jadi mudah dibaca); tekan lagi / Esc / klik luar untuk kembali. */
+    toggleFull(id) {
+        this.full = this.full === id ? null : id;
+        document.body.style.overflow = this.full ? 'hidden' : '';
+        this.$nextTick(() => this.renderAll());
+    },
     draw(id, options) {
         const el = document.getElementById(id);
         if (!el) return;
+        // layar penuh: tinggi grafik mengikuti tinggi layar
+        if (this.full === id) options = { ...options, chart: { ...options.chart, height: Math.max(320, window.innerHeight - 150) } };
         if (this.charts[id]) this.charts[id].destroy();
         el.innerHTML = '';
         this.charts[id] = new ApexCharts(el, options);
@@ -738,35 +920,34 @@ Alpine.data('monitoringDaily', (cfg) => ({
 
     renderAll() {
         if (!this.d) return;
-        this.renderMonth();
+        this.renderActStd();
         this.renderLoss();
         this.renderProduction();
         this.renderEfficiency();
         this.renderNg();
     },
 
-    /* 3. Produksi harian 1 bulan + segitiga hijau / merah vs target harian di bawah tanggal */
-    renderMonth() {
-        const t = boardTheme(), days = this.d.month.days;
-        if (!days.some(r => r.pcs > 0)) return this.empty('ch-md-month');
-        const mark = (r) => r.pcs <= 0 || !r.target ? '' : (r.pcs >= r.target ? '▲' : '▼');
-        const markColor = (r) => r.pcs <= 0 || !r.target ? t.muted : (r.pcs >= r.target ? t.good : t.bad);
-        this.draw('ch-md-month', base(t, {
-            chart: { type: 'line', height: 210, toolbar: { show: false } },
-            series: [{ name: 'Produksi', data: days.map(r => r.pcs) }],
-            colors: [t.teal],
-            stroke: { width: 2, curve: 'straight' },
-            markers: { size: 3, strokeWidth: 0, hover: { size: 5 } },
-            dataLabels: { enabled: true, offsetY: -4, formatter: v => v > 0 ? short(v) : '', style: { fontSize: '8.5px', fontWeight: 500, colors: [t.ink] }, background: { enabled: false } },
-            xaxis: { categories: days.map(r => [String(r.day), mark(r)]), axisBorder: { color: t.axis }, axisTicks: { show: false }, tooltip: { enabled: false },
-                labels: { rotate: 0, hideOverlappingLabels: false, style: { fontSize: '9px', colors: days.map(markColor) } } },
-            yaxis: { min: 0, tickAmount: 3, labels: { formatter: v => short(v), style: { fontSize: '10px' } } },
+    /* 3. ACTUAL / STANDART per mesin = (Act output ÷ Std output) × Cutting time % */
+    renderActStd() {
+        const t = boardTheme(), rows = this.d.machines.filter(r => r.actual_standard !== null && r.actual_standard !== undefined);
+        if (!rows.length) return this.empty('ch-md-actstd', 'Belum ada Act output & Std output di Form Rekapan');
+        const max = Math.max(110, niceCeil(Math.max(...rows.map(r => r.actual_standard)) * 1.12));
+        this.draw('ch-md-actstd', base(t, {
+            chart: { type: 'bar', height: 210, toolbar: { show: false } },
+            series: [{ name: 'Actual / Standart', data: rows.map(r => r.actual_standard) }],
+            colors: [t.green],
+            plotOptions: { bar: { columnWidth: rows.length > 12 ? '70%' : '55%', borderRadius: 3, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
+            dataLabels: { enabled: true, offsetY: -16, formatter: v => fmt(v, 1) + '%', style: { fontSize: '9.5px', fontWeight: 600, colors: [t.ink] } },
+            xaxis: { categories: rows.map(r => r.code), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: -45, rotateAlways: rows.length > 8, style: { fontSize: '10px' } } },
+            yaxis: { min: 0, max, tickAmount: 4, labels: { formatter: v => fmt(v, 0) + '%', style: { fontSize: '10px' } } },
             grid: { borderColor: t.grid, padding: { left: 0, right: 4, top: 0 } },
             legend: { show: false },
-            tooltip: { theme: t.mode, y: { formatter: (v, o) => {
-                const r = days[o.dataPointIndex];
-                return `${fmt(v)} pcs` + (r.target ? ` · target ${fmt(r.target)}` : '');
-            } } },
+            tooltip: { theme: t.mode, custom: ({ dataPointIndex: i }) => {
+                const r = rows[i];
+                return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${esc(r.code)}</div>`
+                    + `Actual / Standart ${fmt(r.actual_standard, 1)}%<br>Cutting time ${fmt(r.cutting_pct, 1)}%</div>`;
+            } },
         }));
     },
 
@@ -776,7 +957,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
         if (!days.some(r => r.setup + r.downtime > 0)) return this.empty('ch-md-loss', 'Belum ada Set Up / Downtime');
         this.draw('ch-md-loss', base(t, {
             chart: { type: 'bar', height: 210, stacked: true, toolbar: { show: false } },
-            series: [{ name: 'Set up', data: days.map(r => r.setup) }, { name: 'Downtime', data: days.map(r => r.downtime) }],
+            series: [{ name: 'Set up + Bongkar', data: days.map(r => r.setup) }, { name: 'Downtime', data: days.map(r => r.downtime) }],
             colors: [t.gold, t.bad],
             plotOptions: { bar: { columnWidth: '70%', borderRadius: 2, borderRadiusApplication: 'end', borderRadiusWhenStacked: 'last' } },
             xaxis: { categories: days.map(r => String(r.day)), axisBorder: { color: t.axis }, axisTicks: { show: false },
@@ -788,7 +969,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
         }));
     },
 
-    /* 5. Bar total pcs per mesin + garis Cutting Time % dan ET & SU Rate % (sumbu kanan) */
+    /* 5. Bar total pcs per mesin + garis Cutting Time % dan DT & SU Rate % (sumbu kanan) */
     renderProduction() {
         const t = boardTheme(), rows = this.d.machines;
         if (!rows.length) return this.empty('ch-md-production', undefined, 300);
@@ -798,7 +979,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
             series: [
                 { name: 'Total cutting pcs', type: 'column', data: rows.map(r => r.pcs) },
                 { name: 'Cutting time %', type: 'line', data: rows.map(r => r.cutting_pct) },
-                { name: 'ET & SU rate %', type: 'line', data: rows.map(r => r.loss_pct) },
+                { name: 'DT & SU rate %', type: 'line', data: rows.map(r => r.loss_pct) },
             ],
             colors: [t.teal, t.blue, t.gold],
             stroke: { width: [0, 2.5, 2.5], curve: 'straight' },
@@ -819,21 +1000,22 @@ Alpine.data('monitoringDaily', (cfg) => ({
     },
 
     /*
-     * 6. Actual vs Planning (pcs, batang) per mesin + garis Efficiency % (sumbu kanan).
-     * Planning = qty planning Form Rekapan; efficiency = actual ÷ std output (titik hijau ≥ target, merah < target).
+     * 6. Presentase Actual / Planning: batang Actual & Planning (pcs) per mesin + garis Actual ÷ Planning % (sumbu kanan).
+     * Titik hijau ≥ 100%, kuning 90–99%, merah < 90%.
      */
     renderEfficiency() {
         const t = boardTheme(), rows = this.d.machines;
         if (!rows.length) return this.empty('ch-md-eff', undefined, 300);
         const pcsMax = niceCeil(Math.max(1, ...rows.map(r => Math.max(r.pcs, r.planned_qty || 0))) * 1.15);
-        const effMax = niceCeil(Math.max(100, ...rows.map(r => r.efficiency ?? 0)) * 1.12);
-        const effColor = (r) => r.efficiency === null ? t.muted : (r.efficiency >= r.target_efficiency ? t.good : t.bad);
+        const ratio = (r) => r.productivity === null || r.productivity === undefined ? null : r.productivity;
+        const effMax = Math.max(120, niceCeil(Math.max(0, ...rows.map(r => ratio(r) || 0)) * 1.1));
+        const effColor = (r) => ratio(r) === null ? t.muted : (ratio(r) >= 100 ? t.good : (ratio(r) >= 90 ? t.gold : t.bad));
         this.draw('ch-md-eff', base(t, {
             chart: { type: 'line', height: 310, toolbar: { show: false } },
             series: [
                 { name: 'Actual', type: 'column', data: rows.map(r => r.pcs) },
                 { name: 'Planning', type: 'column', data: rows.map(r => r.planned_qty || null) },
-                { name: 'Efficiency', type: 'line', data: rows.map(r => r.efficiency) },
+                { name: 'Actual / Planning', type: 'line', data: rows.map(ratio) },
             ],
             colors: [t.teal, t.blue, t.gold],
             stroke: { width: [0, 0, 2], curve: 'straight' },
@@ -848,21 +1030,19 @@ Alpine.data('monitoringDaily', (cfg) => ({
             yaxis: [
                 { seriesName: 'Actual', min: 0, max: pcsMax, tickAmount: 4, labels: { formatter: v => short(v), style: { fontSize: '10px' } } },
                 { seriesName: 'Actual', show: false, min: 0, max: pcsMax },
-                { seriesName: 'Efficiency', opposite: true, min: 0, max: effMax, tickAmount: 4, labels: { formatter: v => fmt(v, 0) + '%', style: { fontSize: '10px' } } },
+                { seriesName: 'Actual / Planning', opposite: true, min: 0, max: effMax, tickAmount: 4, labels: { formatter: v => fmt(v, 0) + '%', style: { fontSize: '10px' } } },
             ],
             legend: { position: 'bottom', horizontalAlign: 'center', fontSize: '11px', labels: { colors: t.ink2 }, markers: { size: 4 } },
             tooltip: { theme: t.mode, shared: true, intersect: false, custom: ({ dataPointIndex: i }) => {
                 const r = rows[i];
                 return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${esc(r.code)}</div>`
-                    + `Actual ${fmt(r.pcs)} pcs · Planning ${r.planned_qty ? fmt(r.planned_qty) + ' pcs' : 'belum ada'}`
-                    + (r.productivity !== null && r.productivity !== undefined ? ` (${fmt(r.productivity, 0)}%)` : '') + '<br>'
-                    + `Efficiency ${r.efficiency === null ? '-' : fmt(r.efficiency, 1) + '%'} (target ${fmt(r.target_efficiency, 0)}%)<br>`
-                    + `NG rate ${fmt(r.ng_rate, 2)}% · ${fmt(r.ng)} pcs</div>`;
+                    + `Actual ${fmt(r.pcs)} pcs · Planning ${r.planned_qty ? fmt(r.planned_qty) + ' pcs' : 'belum ada'}<br>`
+                    + `Actual / Planning ${ratio(r) === null ? '-' : fmt(ratio(r), 1) + '%'}</div>`;
             } },
         }));
     },
 
-    /* 7. NG tertinggi per mesin (NG rate %), urut terbesar */
+    /* 7. NG tertinggi per mesin (hasil NG = Reject, NG rate %), urut terbesar */
     renderNg() {
         const t = boardTheme(), rows = this.d.ng_top;
         if (!rows.length) return this.empty('ch-md-ng', 'Tidak ada NG pada tanggal ini', 300);
@@ -923,6 +1103,40 @@ Alpine.data('reportDetail', () => ({
     fmt: (v) => nf.format(v),
 }));
 
+/* ------------------------------------------------------------------ schedule produksi: tambah / edit satu baris */
+Alpine.data('scheduleEditor', (cfg) => ({
+    cfg,
+    /* Pilih customer yang bisa dicari (forms._customer_search) memakai fungsi yang sama dengan form karu */
+    ...(({ comboPlace, searchLabels, isNewLabel }) => ({ comboPlace, searchLabels, isNewLabel }))(karuFormBase({})),
+    /* Error validasi server per kolom (hanya untuk isian form tambah / edit) */
+    err(field) { return cfg.old ? (cfg.errors?.[field]?.[0] || '') : ''; },
+    show: false,
+    row: {},
+    st: { show: false, order_no: '', status: 'open', note: '', pro_ok: 0, pro_plan: 0 },
+    nf: (v) => nf.format(v || 0),
+    /* Status PRO: Open / Proses dihitung otomatis; dialog ini hanya untuk menutup (selesai / cancel) atau membuka lagi */
+    openStatus(p) {
+        this.st = { show: true, order_no: p.order_no, status: ['selesai', 'cancel'].includes(p.status) ? p.status : 'selesai', note: p.note || '', pro_ok: p.pro_ok, pro_plan: p.pro_plan };
+    },
+    blank() {
+        return { id: null, past: false, filled: [], schedule_date: cfg.defaultDate, machine_id: '', order_no: '', customer: '', material_code: '', ps: '', spec: '',
+            diameter_mm: '', thickness_mm: '', length_mm: '', start_at: '', finish_at: '', std_per_hour: '', material_lt: '', planned_qty: '' };
+    },
+    /* Gagal simpan (validasi server) → form dibuka lagi dengan isian terakhir */
+    init() {
+        if (cfg.old) this.openRow({ ...this.blank(), ...cfg.old, id: cfg.old.id || null });
+    },
+    /* bukan open(): nama itu dipakai kartu import di dalamnya */
+    openRow(row) {
+        this.row = { ...row, machine_id: row.machine_id ? String(row.machine_id) : '' };
+        this.show = true;
+    },
+    openNew() { this.openRow(this.blank()); },
+    /* Baris tanggal lalu: kolom yang sudah terisi tidak bisa diubah (server tetap memakai nilai lama) */
+    locked(field) { return !!this.row.past && (this.row.filled || []).includes(field); },
+    openEdit(row) { this.openRow(row); },
+}));
+
 /* ------------------------------------------------------------------ kartu karyawan (klik nama pengguna) */
 Alpine.data('employeeCard', () => ({
     show: false,
@@ -958,6 +1172,51 @@ const guessFormDate = (today) => {
     d.setDate(d.getDate() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+
+/*
+ * Kamera di dalam halaman (getUserMedia). Foto langsung jadi JPEG di memori browser, tidak lewat aplikasi kamera HP:
+ * aplikasi kamera bisa gagal menyerahkan foto ke browser saat penyimpanan HP hampir penuh, dan browser kadang memuat
+ * ulang halaman ketika aplikasi kamera dibuka. Hasil: File (foto), null (dibatalkan), undefined (kamera tidak tersedia).
+ */
+let inPageCameraBlocked = false;
+async function takePhoto(max = 1600, quality = 0.82) {
+    if (inPageCameraBlocked || !navigator.mediaDevices?.getUserMedia) return undefined;
+    let stream;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    } catch (e) {
+        inPageCameraBlocked = true; // izin ditolak / tidak ada kamera: berikutnya langsung pakai kamera bawaan HP
+        return undefined;
+    }
+    return new Promise((resolve) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'cam-overlay';
+        wrap.innerHTML = '<video playsinline autoplay muted></video>'
+            + '<div class="cam-bar"><button type="button" class="btn" data-act="cancel">Batal</button>'
+            + '<button type="button" class="cam-shutter" data-act="shot" aria-label="Ambil foto"></button><span class="cam-spacer"></span></div>';
+        const video = wrap.querySelector('video');
+        const done = (file) => {
+            stream.getTracks().forEach(t => t.stop());
+            document.removeEventListener('keydown', onKey);
+            wrap.remove();
+            resolve(file);
+        };
+        const onKey = (e) => { if (e.key === 'Escape') done(null); };
+        wrap.querySelector('[data-act=cancel]').addEventListener('click', () => done(null));
+        wrap.querySelector('[data-act=shot]').addEventListener('click', () => {
+            if (!video.videoWidth) return; // kamera belum siap
+            const scale = Math.min(1, max / Math.max(video.videoWidth, video.videoHeight));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(video.videoWidth * scale);
+            canvas.height = Math.round(video.videoHeight * scale);
+            canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+            canvas.toBlob(b => done(b ? new File([b], 'foto-' + Date.now() + '.jpg', { type: 'image/jpeg' }) : null), 'image/jpeg', quality);
+        });
+        document.addEventListener('keydown', onKey);
+        document.body.appendChild(wrap);
+        video.srcObject = stream;
+    });
+}
 
 /* Perkecil foto di HP sebelum diunggah (maks 1600 px, JPEG) supaya cepat & hemat penyimpanan. */
 async function compressImage(file, max = 1600, quality = 0.82) {
@@ -1080,6 +1339,25 @@ function karuFormBase(cfg) {
             const name = String(q || '').trim().toUpperCase();
             return name !== '' && !list.some(c => String(c).toUpperCase() === name);
         },
+        /* Schedule produksi: cari PRO / customer di schedule sekitar tanggal form (2 hari sebelum s.d. 1 hari sesudah). */
+        async scheduleSearch(q, withClosed = false) {
+            const url = new URL(cfg.scheduleUrl, window.location.origin);
+            url.searchParams.set('q', String(q || '').trim());
+            if (withClosed) url.searchParams.set('closed', '1');
+            if (this.f?.form_date) url.searchParams.set('date', this.f.form_date);
+            const res = await fetch(url, { headers: { Accept: 'application/json' } });
+            if (!res.ok) throw new Error('schedule');
+            return (await res.json()).rows || [];
+        },
+        scheduleDay(d) { return fmtDate(d); },
+        scheduleStatus(s) { return { open: 'Open', proses: 'Proses', selesai: 'Selesai', cancel: 'Cancel' }[s] || s; },
+        /* Isian hasil OK terakhir PRO: "terakhir Kurniawan · 1 Des S2 · 2.000 pcs" (import admin atau Form Rekapan karu) */
+        scheduleLast(l) { return l ? `terakhir ${l.by} · ${fmtDate(l.date)} S${l.shift} · ${nf.format(l.ok)} pcs` : ''; },
+        /* Angka schedule (22.2) ke isian ukur form (22,2) */
+        commaNum(v) { return v === null || v === undefined || v === '' ? '' : String(v).replace('.', ','); },
+        nfmt(v) { return nf.format(v); },
+        /* Jenis mesin form karu (umum / laser / exs) dari daftar mesin */
+        machineFormType(id) { return (this.cfg.machines || []).find(m => String(m.id) === String(id))?.type || ''; },
         optLabels(group) { return this.opts(group).map(o => o.label); },
         opts(group) { return this.cfg.options[group] || []; },
         /* Visual OK = centang hijau, NG = silang merah */
@@ -1089,23 +1367,35 @@ function karuFormBase(cfg) {
         defaultArea() { return cfg.karu?.defaultAreaId ? String(cfg.karu.defaultAreaId) : ''; },
 
         /* key: daftar foto di baris itu (photos = evidence umum, pipe_photos = foto visual pipa) */
+        /* Tombol kamera: pakai kamera di dalam halaman; bila tidak tersedia, buka kamera bawaan HP lewat input file. */
+        async pickPhoto(row, key, input) {
+            const file = await takePhoto();
+            if (file === undefined) { input.click(); return; }
+            if (file) this.addPhotos(row, [file], key);
+        },
         async addPhotos(row, files, key = 'photos') {
             for (const f of Array.from(files || [])) {
                 this.uploading++;
                 row[key].push({ id: null, url: URL.createObjectURL(f), uploading: true, error: '' });
                 const tmp = row[key][row[key].length - 1]; // ambil versi reaktif (proxy) supaya tampilan ikut berubah
                 try {
+                    // aplikasi kamera HP kadang mengembalikan file kosong saat penyimpanan HP penuh
+                    if (!f.size) throw new Error('Foto kosong, memori HP kemungkinan penuh. Kosongkan sebagian memori HP lalu foto ulang.');
                     const file = await compressImage(f);
                     // Normalnya foto sudah diperkecil (±200–500 KB). Bila HP gagal memperkecil, jangan kirim file raksasa.
                     if (file.size > 8 * 1024 * 1024) throw new Error('Foto terlalu besar (maks 8 MB). Ambil ulang dengan resolusi lebih kecil.');
                     const body = new FormData();
                     body.append('file', file);
-                    const res = await fetch(cfg.uploadUrl, { method: 'POST', body, headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf() } });
+                    const res = await fetch(cfg.uploadUrl, { method: 'POST', body, headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf() } })
+                        .catch(() => { throw new Error('Koneksi terputus. Hapus foto merah lalu foto ulang.'); });
                     const data = await res.json().catch(() => ({}));
+                    // halaman form dibiarkan terbuka lama (pengecekan berkala) → sesi login habis
+                    if (res.status === 419 || res.status === 401) throw new Error('Sesi login habis. Muat ulang halaman (isian aman tersimpan), lalu foto ulang.');
                     if (!res.ok) throw new Error(data.errors?.file?.[0] || data.message || 'Gagal mengunggah');
                     Object.assign(tmp, { id: data.id, serverUrl: data.url, uploading: false });
                 } catch (e) {
                     Object.assign(tmp, { uploading: false, error: e.message });
+                    this.message = 'Foto gagal diunggah: ' + e.message; // tampil di bar Simpan, terbaca di HP
                 } finally {
                     this.uploading--;
                 }
@@ -1222,6 +1512,21 @@ Alpine.data('productionForm', (cfg) => ({
         this.$nextTick(() => document.getElementById('item-' + (this.f.items.length - 1))?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     },
     removeItem(i) { if (confirm('Hapus PRO #' + (i + 1) + ' dari form?')) this.f.items.splice(i, 1); },
+    /*
+     * PRO dipilih dari schedule: mesin, No. PRO, dimensi, start jam, qty planning & std output terisi otomatis (masih bisa diubah).
+     * Karu tinggal mengisi aktual: waktu kerja, cutting time, hasil OK / reject / NC dan problem.
+     */
+    applySchedule(it, r) {
+        it.order_no = r.order_no || ''; // schedule tanpa No. PRO: isian lain terisi, PRO diketik manual
+        if (r.machine_id) { it.machine_id = r.machine_id; it.machine_type = this.machineFormType(r.machine_id) || it.machine_type; }
+        if (r.dimension) it.dimension = r.dimension;
+        if (r.start) { it.planned_start = r.start; it.auto_time = false; }
+        // qty planning = sisa planning PRO bila shift / hari sebelumnya sudah menghasilkan (mis. 2.000 − 200 = 1.800)
+        if (r.fill_qty !== null && r.fill_qty !== undefined) it.planned_qty = r.fill_qty;
+        // std output (pcs/jam) dari kolom STD PC/JAM schedule; kosong di schedule = diisi karu sendiri
+        if (r.std_per_hour) it.std_output = r.std_per_hour;
+        it.schedule = { date: r.date, customer: r.customer, pro_ok: r.pro_ok, pro_plan: r.pro_plan, remaining: r.remaining, last: r.last };
+    },
     /* Semua mesin (tidak dibatasi area), cukup disaring per jenis mesin */
     machinesFor(it) {
         return this.cfg.machines.filter(m => !it.machine_type || m.type === it.machine_type);
@@ -1241,6 +1546,15 @@ Alpine.data('productionForm', (cfg) => ({
         const spare = this.spareMinutes(it);
         return spare !== null && spare >= 0 && this.usedMinutes(it) > spare ? this.usedMinutes(it) - spare : 0;
     },
+    /* Menit yang belum dijelaskan: selisih waktu kerja − cutting time wajib habis diisi Set Up / Bongkar / Downtime */
+    shortMinutes(it) {
+        const spare = this.spareMinutes(it);
+        return spare !== null && spare > 0 && this.usedMinutes(it) < spare ? spare - this.usedMinutes(it) : 0;
+    },
+    /* Kotak jatah menit merah: kelebihan, atau sudah ditolak saat simpan dan masih belum pas */
+    budgetBad(it, serverError) {
+        return this.overMinutes(it) > 0 || (!!serverError && (this.spareMinutes(it) === null || this.shortMinutes(it) > 0));
+    },
     /* Pesan jatah menit di bawah judul Problem; kosong bila belum bisa dihitung */
     budgetText(it) {
         const spare = this.spareMinutes(it);
@@ -1248,7 +1562,8 @@ Alpine.data('productionForm', (cfg) => ({
         if (spare < 0) return 'Cutting time lebih besar dari waktu kerja.';
         const used = this.usedMinutes(it), over = this.overMinutes(it);
         if (over) return `Kelebihan ${over} mnt: total ${used} dari jatah ${spare} mnt. Kecilkan menit Set Up, Bongkar atau Downtime supaya pas.`;
-        return `Terpakai ${used} dari jatah ${spare} mnt (waktu kerja − cutting time) · sisa ${spare - used} mnt`;
+        if (used < spare) return `Terisi ${used} dari ${spare} mnt (waktu kerja − cutting time) · kurang ${spare - used} mnt. Wajib diisi sampai pas sebelum simpan.`;
+        return `Pas: ${used} dari ${spare} mnt (waktu kerja − cutting time) sudah terisi.`;
     },
     pickMachine(it) {
         const m = this.cfg.machines.find(x => String(x.id) === String(it.machine_id));
@@ -1297,10 +1612,13 @@ Alpine.data('productionForm', (cfg) => ({
     },
     save() {
         // cek jatah menit dulu di perangkat (isian tidak direset); server tetap memeriksa ulang
-        const over = this.f.items.findIndex(it => this.overMinutes(it) > 0);
+        const over = this.f.items.findIndex(it => this.overMinutes(it) > 0 || this.shortMinutes(it) > 0);
         if (over >= 0) {
-            this.f.items[over].open = true;
-            this.message = `PRO #${over + 1}: menit Set Up + Bongkar + Downtime melebihi selisih waktu kerja − cutting time. Kecilkan salah satunya.`;
+            const it = this.f.items[over];
+            it.open = true;
+            this.message = this.overMinutes(it)
+                ? `PRO #${over + 1}: menit Set Up + Bongkar + Downtime melebihi selisih waktu kerja − cutting time. Kecilkan salah satunya.`
+                : `PRO #${over + 1}: menit Set Up + Bongkar + Downtime kurang ${this.shortMinutes(it)} mnt dari selisih waktu kerja − cutting time. Lengkapi dulu.`;
             this.$nextTick(() => document.getElementById('item-' + over)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
             return;
         }
@@ -1348,8 +1666,43 @@ Alpine.data('evaluationForm', (cfg) => ({
             od_mm: '', d1: '', d2: '', d3: '', d4: '', thickness_mm: '', ib_height_mm: '', length_mm: '', p1: '', p2: '', p3: '',
             jig_ids: [], jig_sizes: {}, jig_other_on: false, jig_other: '', visual_option_id: '', visual_other: '',
             compliance_ids: [], compliance_other_on: false, compliance_other: '',
-            actual_cutting: '', problem: '', photos: [], pipe_photos: [], pipe_photo_url: '' };
+            actual_cutting: '', problem: '', photos: [], pipe_photos: [], pipe_photo_url: '', check_sheet: this.blankSheet() };
     },
+    /*
+     * Check sheet CS MTM (mesin EXSW): hasil ukur 1–5 + judge OK / NG per titik item 1–10 (wajib),
+     * judge appearance 11–15 (opsional). Bentuknya sama dengan yang disimpan server.
+     */
+    blankSheet() {
+        const cs = this.cfg.csMtm || { rows: [], appearance: [], samples: 5 };
+        return {
+            dimension: Object.fromEntries(cs.rows.map(r => [r.key, { values: Array(cs.samples).fill(''), judge: '' }])),
+            appearance: Object.fromEntries(cs.appearance.map(a => [a.no, ''])),
+        };
+    },
+    /* Isian check sheet dari server / draf digabung ke bentuk kosong (angka jadi teks berkoma). */
+    mergeSheet(saved) {
+        const sheet = this.blankSheet();
+        if (!saved || typeof saved !== 'object') return sheet;
+        Object.entries(sheet.dimension).forEach(([key, row]) => {
+            const s = saved.dimension?.[key];
+            if (!s) return;
+            row.values = row.values.map((_, n) => { const v = s.values?.[n]; return v === null || v === undefined ? '' : String(v).replace('.', ','); });
+            row.judge = ['OK', 'NG'].includes(s.judge) ? s.judge : '';
+        });
+        Object.keys(sheet.appearance).forEach(no => { const j = saved.appearance?.[no]; sheet.appearance[no] = ['OK', 'NG'].includes(j) ? j : ''; });
+        return sheet;
+    },
+    /* Mesin EXSW → baris ini memakai check sheet CS MTM, bukan kolom D1–P3. */
+    isCs(c) { return (this.cfg.machines || []).find(m => String(m.id) === String(c.machine_id))?.type === (this.cfg.csMtm?.type || 'exs'); },
+    /* Judge diklik lagi → dikosongkan (appearance opsional). */
+    setJudge(row, key, value) { row[key] = row[key] === value ? '' : value; },
+    sheetProgress(c) {
+        const rows = Object.values(c.check_sheet?.dimension || {});
+        const total = rows.reduce((t, r) => t + r.values.length + 1, 0);
+        const done = rows.reduce((t, r) => t + r.values.filter(v => String(v).trim() !== '').length + (r.judge ? 1 : 0), 0);
+        return { done, total, ng: rows.filter(r => r.judge === 'NG').length + Object.values(c.check_sheet?.appearance || {}).filter(j => j === 'NG').length };
+    },
+    sheetErrCount(i) { return Object.keys(this.errors).filter(k => k.startsWith(`checks.${i}.check_sheet`) && this.err(k)).length; },
     /* Draf lama (jig satu pilihan, angka bertitik) disesuaikan ke bentuk baru */
     upgradeCheck(c) {
         if (c.jig_option_id && !c.jig_ids.length) {
@@ -1358,6 +1711,7 @@ Alpine.data('evaluationForm', (cfg) => ({
         delete c.jig_option_id;
         if (!c.check_time) c.check_time = wibTime();
         if (!c.jig_sizes || Array.isArray(c.jig_sizes)) c.jig_sizes = {};
+        c.check_sheet = this.mergeSheet(c.check_sheet);
         ['od_mm', 'd1', 'd2', 'd3', 'd4', 'thickness_mm', 'ib_height_mm', 'length_mm', 'p1', 'p2', 'p3'].forEach(k => {
             if (typeof c[k] === 'number') c[k] = String(c[k]).replace('.', ',');
             if (c[k] === null || c[k] === undefined) c[k] = '';
@@ -1378,6 +1732,15 @@ Alpine.data('evaluationForm', (cfg) => ({
     },
     /* "Pengecekan visual pipa" dicentang → muncul unggah foto / link gambar (wajib salah satu). */
     hasPipe(c) { return !!this.cfg.visualPipeId && c.compliance_ids.map(String).includes(String(this.cfg.visualPipeId)); },
+    /* PRO dipilih dari schedule: mesin, customer, dimensi, start jam & qty planning terisi otomatis (masih bisa diubah). */
+    applySchedule(c, r) {
+        if (r.machine_id) c.machine_id = r.machine_id;
+        if (r.customer) c.customer = r.customer;
+        if (r.dimension) c.dimension = r.dimension;
+        if (r.start) c.planned_start = r.start;
+        if (r.fill_qty !== null && r.fill_qty !== undefined) c.planned_qty = r.fill_qty;
+        c.schedule = { order_no: r.order_no, date: r.date, last: r.last };
+    },
     /* Pengecekan baru otomatis membawa mesin, customer & dimensi dari pengecekan sebelumnya (bisa diganti). */
     addCheck() {
         const prev = this.f.checks[this.f.checks.length - 1];
@@ -1391,14 +1754,29 @@ Alpine.data('evaluationForm', (cfg) => ({
         c.compliance_ids = on ? [...rest, id] : rest;
     },
     removeCheck(i) { if (confirm('Hapus baris pengecekan #' + (i + 1) + '?')) this.f.checks.splice(i, 1); },
-    /* Semua mesin, tidak dibatasi area */
-    machinesFor() { return this.cfg.machines; },
+    /* Area dipilih → hanya mesin di area itu; "Semua area" → semua mesin */
+    machinesFor() { return this.f.area_id ? this.cfg.machines.filter(m => String(m.area_id) === String(this.f.area_id)) : this.cfg.machines; },
+    /* Area terkunci begitu ada baris yang sudah memilih mesin (mesin harus dari area itu) */
+    areaLocked() { return !!this.f.area_id && this.f.checks.some(c => c.machine_id); },
+    /* Mesin dipilih saat area masih "Semua area" → area otomatis mengikuti area mesin tsb. (dipanggil x-effect) */
+    syncArea() {
+        if (this.f.area_id) return;
+        const m = this.f.checks.map(c => this.cfg.machines.find(x => String(x.id) === String(c.machine_id))).find(x => x?.area_id);
+        if (m) this.f.area_id = String(m.area_id);
+    },
+    /* Ganti area: mesin di semua baris dikosongkan dulu supaya bisa memilih mesin dari area baru */
+    unlockArea() {
+        if (!confirm('Ganti area? Mesin di semua baris pengecekan akan dikosongkan dan perlu dipilih lagi.')) return;
+        this.f.checks.forEach(c => { c.machine_id = ''; });
+        this.f.area_id = '';
+    },
     optLabel(group, id) { return this.opts(group).find(o => String(o.id) === String(id))?.label || (id === 'other' ? 'Lainnya' : ''); },
     summary(c) {
         const parts = [c.check_time, this.machineCode(c.machine_id) || 'Mesin belum dipilih'];
         const v = this.optLabel('visual', c.visual_option_id);
         if (v) parts.push('Visual ' + v);
         if (c.photos.length) parts.push(`${c.photos.length} foto`);
+        if (this.isCs(c)) { const p = this.sheetProgress(c); parts.push(p.ng ? `CS MTM ${p.ng} NG` : `CS MTM ${p.done}/${p.total}`); }
         return parts.filter(Boolean).join(' · ');
     },
     /*
@@ -1417,12 +1795,23 @@ Alpine.data('evaluationForm', (cfg) => ({
             if (!c.machine_id) put(k('machine_id'), 'Mesin wajib dipilih.');
             if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
             if (blank(c.dimension)) put(k('dimension'), 'Size / dimensi wajib diisi.');
-            [['d1', 'D1'], ['d2', 'D2'], ['d3', 'D3'], ['d4', 'D4'], ['thickness_mm', 'Tebal']].forEach(([key, label]) => put(k(key), this.decimalError(c[key], label)));
-            put(k('ib_height_mm'), this.decimalError(c.ib_height_mm, 'Tinggi IB', { allowMinus: true, positive: false }));
-            // P1 wajib, kecuali data lama yang masih memakai satu kolom panjang; P2 & P3 opsional
-            put(k('p1'), this.decimalError(c.p1, 'P1', { required: blank(c.length_mm) }));
-            put(k('p2'), this.decimalError(c.p2, 'P2', { required: false }));
-            put(k('p3'), this.decimalError(c.p3, 'P3', { required: false }));
+            if (this.isCs(c)) {
+                // CS MTM: kelima hasil ukur item 1–10 wajib angka desimal (boleh 0), judge wajib OK / NG
+                (this.cfg.csMtm?.rows || []).forEach(r => {
+                    const row = c.check_sheet.dimension[r.key], label = [r.no, r.item, r.point].filter(Boolean).join(' ');
+                    row.values.forEach((v, n) => put(k(`check_sheet.dimension.${r.key}.values.${n}`), this.decimalError(v, `${label} no. ${n + 1}`, { positive: false })));
+                    if (!row.judge) put(k(`check_sheet.dimension.${r.key}.judge`), `Judge ${label} wajib dipilih OK / NG.`);
+                });
+            } else {
+                [['d1', 'D1'], ['d2', 'D2'], ['d3', 'D3'], ['d4', 'D4'], ['thickness_mm', 'Tebal']].forEach(([key, label]) => put(k(key), this.decimalError(c[key], label)));
+                put(k('ib_height_mm'), this.decimalError(c.ib_height_mm, 'Tinggi IB', { allowMinus: true, positive: false }));
+                // P1 wajib, kecuali data lama yang masih memakai satu kolom panjang; P2 & P3 opsional
+                put(k('p1'), this.decimalError(c.p1, 'P1', { required: blank(c.length_mm) }));
+                put(k('p2'), this.decimalError(c.p2, 'P2', { required: false }));
+                put(k('p3'), this.decimalError(c.p3, 'P3', { required: false }));
+            }
+            // mesin EXSW: jig, visual, kepatuhan, actual cutting, problem & foto tidak dipakai
+            if (this.isCs(c)) return;
             if (!c.jig_ids.length && !(c.jig_other_on && !blank(c.jig_other))) {
                 put(k('jig_option_ids'), c.jig_other_on ? 'Tulis jig lainnya.' : 'Jig wajib dicentang minimal satu (atau isi Lainnya).');
             }
@@ -1457,6 +1846,10 @@ Alpine.data('evaluationForm', (cfg) => ({
                 planned_start: n(c.planned_start), planned_qty: n(c.planned_qty),
                 od_mm: dec(c.od_mm), d1: dec(c.d1), d2: dec(c.d2), d3: dec(c.d3), d4: dec(c.d4), thickness_mm: dec(c.thickness_mm),
                 ib_height_mm: dec(c.ib_height_mm), length_mm: dec(c.length_mm), p1: dec(c.p1), p2: dec(c.p2), p3: dec(c.p3),
+                check_sheet: this.isCs(c) ? {
+                    dimension: Object.fromEntries(Object.entries(c.check_sheet.dimension).map(([key, r]) => [key, { values: r.values.map(dec), judge: r.judge || null }])),
+                    appearance: Object.fromEntries(Object.entries(c.check_sheet.appearance).map(([no, j]) => [no, j || null])),
+                } : null,
                 jig_option_ids: c.jig_ids.map(Number),
                 jig_sizes: Object.fromEntries(c.jig_ids.filter(id => this.jigNeedsSize(id)).map(id => [id, (c.jig_sizes[id] || '').trim()])),
                 jig_other: c.jig_other_on ? n((c.jig_other || '').trim()) : null,
@@ -1466,6 +1859,9 @@ Alpine.data('evaluationForm', (cfg) => ({
                 attachments: c.photos.filter(x => x.id).map(x => x.id),
                 pipe_attachments: this.hasPipe(c) ? c.pipe_photos.filter(x => x.id).map(x => x.id) : [],
                 pipe_photo_url: this.hasPipe(c) ? n((c.pipe_photo_url || '').trim()) : null,
+                // mesin EXSW: kolom di luar check sheet tidak dipakai
+                ...(this.isCs(c) ? { jig_option_ids: [], jig_sizes: {}, jig_other: null, visual_option_id: null, visual_other: null, compliance_option_ids: [], compliance_other: null,
+                    actual_cutting: null, problem: null, attachments: [], pipe_attachments: [], pipe_photo_url: null } : {}),
             })),
         });
     },
@@ -1492,7 +1888,7 @@ Alpine.data('packingForm', (cfg) => ({
             shift: p?.shift ? String(p.shift) : '', // string: cocok dengan value <option> dropdown shift
             packing_area: p?.packing_area || cfg.defaults?.packing_area || '',
             substitute_for_id: p?.substitute_for_id || '',
-            operator_name: p?.operator_name || '',
+            batch: p?.batch || '',
             checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
         });
         this.f.checks = this.f.checks.map(c => ({ ...this.newCheck(), ...c, manpower: c.manpower?.length ? c.manpower : [''] }));
@@ -1501,6 +1897,14 @@ Alpine.data('packingForm', (cfg) => ({
         this.watchDraft();
     },
     isRepair() { return this.cfg.kind === 'repair'; },
+    /* PRO dipilih dari schedule (semua PRO, termasuk yang sudah selesai): No. PRO, customer & size terisi otomatis.
+       OD & tebal tidak ikut: itu hasil ukur aktual saat pengecekan, wajib diisi sendiri. */
+    applySchedule(c, r) {
+        c.order_no = r.order_no || '';
+        if (r.customer) c.customer = r.customer;
+        if (r.dimension) c.dimension = r.dimension;
+        c.schedule = { order_no: r.order_no, date: r.date, status: r.status };
+    },
     /* Pengecekan baru: jam = jam sekarang (WIB); MP, PRO, NCR, customer, size, packaging, defect, alat bantu & departemen ikut dari pengecekan sebelumnya. */
     newCheck(prev = null) {
         return { id: null, check_time: wibTime(), auto_time: true, manpower: prev?.manpower?.length ? [...prev.manpower] : [''], order_no: prev?.order_no || '',
@@ -1556,7 +1960,8 @@ Alpine.data('packingForm', (cfg) => ({
         const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
         const blank = (v) => String(v ?? '').trim() === '';
         if (!f.shift) put('shift', 'Pilih shift.');
-        if (!(f.operator_name || '').trim()) put('operator_name', 'Nama operator wajib diisi.');
+        if (!(f.batch || '').trim()) put('batch', 'Batch wajib diisi.');
+        else if (!/^[A-Za-z0-9\/.\-\s]+$/.test(f.batch.trim())) put('batch', 'Batch hanya boleh berisi huruf, angka, spasi, titik, garis miring (/) dan tanda minus (-).');
         if (!f.packing_area) put('packing_area', `Pilih area ${repair ? 'repair' : 'packing'} (Eksisting / Ekspansi).`);
         f.checks.forEach((c, i) => {
             const k = (field) => `checks.${i}.${field}`;
@@ -1607,7 +2012,7 @@ Alpine.data('packingForm', (cfg) => ({
         this.submit({
             form_date: this.f.form_date, shift: this.f.shift ? Number(this.f.shift) : null, packing_area: n(this.f.packing_area),
             substitute_for_id: n(this.f.substitute_for_id),
-            operator_name: (this.f.operator_name || '').trim(),
+            batch: (this.f.batch || '').trim(),
             checks: this.f.checks.map(c => ({
                 id: c.id || null, check_time: n(c.check_time),
                 manpower: c.manpower.map(m => (m || '').trim()).filter(Boolean),
@@ -1647,19 +2052,34 @@ Alpine.data('repairReportForm', (cfg) => ({
             shift: p?.shift ? String(p.shift) : '', // string: cocok dengan value <option> dropdown shift
             substitute_for_id: p?.substitute_for_id || '',
             operator_name: p?.operator_name || '',
-            start_time: p?.start_time || '', end_time: p?.end_time || '',
-            job_type: p?.job_type || '', job_type_other: p?.job_type_other || '',
-            ncr_no: p?.ncr_no || '', description: p?.description || '',
+            photos: p?.photos || [],
+            ncrs: (p?.ncrs || []).map(n => ({ ...this.newNcr(), ...n })),
+            job_type: p?.job_type || [], job_type_other: p?.job_type_other || '',
             source: p?.source || '', source_other: p?.source_other || '',
             items: (p?.items || []).map(it => ({ ...this.newItem(), ...it })),
         });
         this.f.items = (this.f.items || []).map(it => ({ ...this.newItem(), ...it }));
         if (!this.f.items.length) this.f.items.push(this.newItem());
+        // jenis pekerjaan boleh lebih dari satu (draf lama menyimpan satu kunci saja)
+        this.f.job_type = [].concat(this.f.job_type || []).filter(Boolean);
+        // draf lama: satu NCR di kepala laporan
+        if (!Array.isArray(this.f.ncrs)) this.f.ncrs = [];
+        if (!this.f.ncrs.length) this.f.ncrs.push({ ...this.newNcr(), ncr_no: this.f.ncr_no || '', start_time: this.f.start_time || '', end_time: this.f.end_time || '', description: this.f.description || '' });
+        ['ncr_no', 'start_time', 'end_time', 'description', 'report_photos'].forEach(k => delete this.f[k]);
         this.watchDraft();
     },
-    /* Baris baru membawa customer, order, spec, kode material & ukuran dari baris sebelumnya (biasanya batch lain dari pipa yang sama). */
+    newNcr() { return { ncr_no: '', start_time: '', end_time: '', description: '' }; },
+    /* NCR baru: jam mulai = jam selesai NCR sebelumnya (biasanya berurutan, bisa diganti) */
+    addNcr() {
+        const prev = this.f.ncrs[this.f.ncrs.length - 1];
+        this.f.ncrs.push({ ...this.newNcr(), start_time: prev?.end_time || '' });
+        const k = this.f.ncrs.length - 1;
+        this.$nextTick(() => document.getElementById('ncr-' + k)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+    },
+    removeNcr(k) { if (confirm('Hapus NCR #' + (k + 1) + '?')) this.f.ncrs.splice(k, 1); },
+    /* Baris baru membawa customer, order (dari schedule), kode material & ukuran dari baris sebelumnya (biasanya batch lain dari pipa yang sama). */
     newItem(prev = null) {
-        return { customer: prev?.customer || '', order_no: prev?.order_no || '', spec: prev?.spec || '', material_code: prev?.material_code || '',
+        return { customer: prev?.customer || '', order_no: prev?.order_no || '', material_code: prev?.material_code || '',
             batch_no: '', dia: prev?.dia || '', thickness_mm: prev?.thickness_mm || '', length_mm: prev?.length_mm || '',
             ok_qty: '', ng_qty: '', note: '' };
     },
@@ -1669,6 +2089,15 @@ Alpine.data('repairReportForm', (cfg) => ({
         this.$nextTick(() => document.getElementById('item-' + n)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     },
     removeItem(i) { if (confirm('Hapus baris #' + (i + 1) + '?')) this.f.items.splice(i, 1); },
+    /* PRO dipilih dari schedule (semua PRO, termasuk yang sudah selesai): customer, kode material & panjang terisi otomatis.
+       Dia & tebal tidak ikut: itu hasil ukur aktual, wajib diisi sendiri. */
+    applySchedule(it, r) {
+        it.order_no = r.order_no || ''; // schedule tanpa No. PRO: isian lain terisi, PRO diketik manual
+        if (r.customer) it.customer = r.customer;
+        if (r.material_code) it.material_code = r.material_code;
+        if (r.length_mm !== null) it.length_mm = this.commaNum(r.length_mm);
+        it.schedule = { order_no: r.order_no, date: r.date, status: r.status };
+    },
     summary(it) { return [it.customer, it.order_no && 'Order ' + it.order_no, it.batch_no && 'Batch ' + it.batch_no].filter(Boolean).join(' · ') || 'Baris baru'; },
     totalOk() { return this.f.items.reduce((s, it) => s + (Number(it.ok_qty) || 0), 0); },
     totalNg() { return this.f.items.reduce((s, it) => s + (Number(it.ng_qty) || 0), 0); },
@@ -1680,16 +2109,20 @@ Alpine.data('repairReportForm', (cfg) => ({
         const whole = (v) => /^\d+$/.test(String(v ?? '').trim());
         if (!f.shift) put('shift', 'Pilih shift.');
         if (blank(f.operator_name)) put('operator_name', 'Nama operator wajib diisi.');
-        if (blank(f.start_time)) put('start_time', 'Jam mulai wajib diisi.');
-        if (blank(f.end_time)) put('end_time', 'Jam selesai wajib diisi.');
-        else if (f.end_time === f.start_time) put('end_time', 'Jam selesai tidak boleh sama dengan jam mulai.');
-        if (!f.job_type) put('job_type', 'Pilih jenis pekerjaan.');
-        else if (f.job_type === 'lain' && blank(f.job_type_other)) put('job_type_other', 'Tulis jenis pekerjaan lain-lain.');
+        f.ncrs.forEach((n, k) => {
+            if (blank(n.start_time)) put(`ncrs.${k}.start_time`, 'Jam mulai wajib diisi.');
+            if (blank(n.end_time)) put(`ncrs.${k}.end_time`, 'Jam selesai wajib diisi.');
+            else if (n.end_time === n.start_time) put(`ncrs.${k}.end_time`, 'Jam selesai tidak boleh sama dengan jam mulai.');
+            if (!blank(n.ncr_no) && !/^[A-Za-z0-9\/.\-\s]+$/.test(n.ncr_no.trim())) put(`ncrs.${k}.ncr_no`, 'No. NCR hanya boleh berisi huruf, angka, spasi, dan tanda - / .');
+        });
+        if (!f.job_type.length) put('job_type', 'Pilih jenis pekerjaan.');
+        else if (f.job_type.includes('lain') && blank(f.job_type_other)) put('job_type_other', 'Tulis jenis pekerjaan lain-lain.');
         if (!f.source) put('source', 'Pilih asal barang (Dari).');
         else if (f.source === 'lain' && blank(f.source_other)) put('source_other', 'Tulis asal barang lainnya.');
         f.items.forEach((it, i) => {
             const k = (field) => `items.${i}.${field}`;
             if (blank(it.customer)) put(k('customer'), 'Customer wajib diisi.');
+            if (blank(it.batch_no)) put(k('batch_no'), 'No. batch wajib diisi.');
             [['dia', 'Dia'], ['thickness_mm', 'Tebal'], ['length_mm', 'Panjang']].forEach(([key, label]) => put(k(key), this.decimalError(it[key], label)));
             put(k('ok_qty'), blank(it.ok_qty) ? 'Jumlah OK wajib diisi.' : (whole(it.ok_qty) ? null : 'Jumlah OK harus angka bulat, tidak boleh negatif.'));
             if (!blank(it.ng_qty) && !whole(it.ng_qty)) put(k('ng_qty'), 'Jumlah NG harus angka bulat, tidak boleh negatif.');
@@ -1706,14 +2139,146 @@ Alpine.data('repairReportForm', (cfg) => ({
         this.submit({
             form_date: f.form_date, shift: f.shift ? Number(f.shift) : null,
             substitute_for_id: this.clean(f.substitute_for_id), operator_name: n(f.operator_name),
-            start_time: n(f.start_time), end_time: n(f.end_time),
-            job_type: n(f.job_type), job_type_other: f.job_type === 'lain' ? n(f.job_type_other) : null,
-            ncr_no: n(f.ncr_no), description: n(f.description),
+            attachments: (f.photos || []).filter(p => p.id).map(p => p.id),
+            ncrs: f.ncrs.map(x => ({ ncr_no: n(x.ncr_no), start_time: n(x.start_time), end_time: n(x.end_time), description: n(x.description) })),
+            job_type: [...f.job_type], job_type_other: f.job_type.includes('lain') ? n(f.job_type_other) : null,
             source: n(f.source), source_other: f.source === 'lain' ? n(f.source_other) : null,
             items: f.items.map(it => ({
-                customer: n(it.customer), order_no: n(it.order_no), spec: n(it.spec), material_code: n(it.material_code), batch_no: n(it.batch_no),
+                customer: n(it.customer), order_no: n(it.order_no), material_code: n(it.material_code), batch_no: n(it.batch_no),
                 dia: dec(it.dia), thickness_mm: dec(it.thickness_mm), length_mm: dec(it.length_mm),
                 ok_qty: n(it.ok_qty), ng_qty: n(it.ng_qty), note: n(it.note),
+            })),
+        });
+    },
+}));
+
+/* Form Verifikasi Quantity Hasil Packing (PRD/PP/27): satu baris = satu box. Qty = shaft A–E + unset + pinggir. */
+Alpine.data('packingVerificationForm', (cfg) => ({
+    ...karuFormBase(cfg),
+    f: null,
+    shaftKeys: ['shaft_a', 'shaft_b', 'shaft_c', 'shaft_d', 'shaft_e'],
+    init() {
+        const p = cfg.payload;
+        this.f = this.withDraft({
+            form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
+            shift: p?.shift ? String(p.shift) : '',
+            substitute_for_id: p?.substitute_for_id || '',
+            items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, shaft_count: 0 })),
+        });
+        this.f.items = (this.f.items || []).map(it => ({ ...this.newItem(), ...it, photos: it.photos || [] }));
+        if (!this.f.items.length) this.f.items.push(this.newItem());
+        this.watchDraft();
+    },
+    /* Box baru membawa customer, PRO, ukuran, susunan, operator & checker dari box sebelumnya (biasanya produk yang sama). */
+    newItem(prev = null) {
+        const keep = (k) => prev?.[k] ?? '';
+        return {
+            customer: keep('customer'), order_no: keep('order_no'), material_code: keep('material_code'),
+            dia: keep('dia'), thickness_mm: keep('thickness_mm'), length_mm: keep('length_mm'),
+            rows: keep('rows'), columns: keep('columns'), shaft_count: 0,
+            shaft_a: '', shaft_b: '', shaft_c: '', shaft_d: '', shaft_e: '', unset_qty: '', edge_qty: '',
+            box_no: '', operator: keep('operator'), checker: keep('checker'), photos: [],
+        };
+    },
+    addItem() {
+        if (this.f.items.length >= this.cfg.maxItems) return;
+        this.f.items.push(this.newItem(this.f.items[this.f.items.length - 1]));
+        const n = this.f.items.length - 1;
+        this.$nextTick(() => document.getElementById('item-' + n)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    },
+    removeItem(i) { if (confirm('Hapus box #' + (i + 1) + '?')) this.f.items.splice(i, 1); },
+    /* PRO dari schedule (termasuk yang sudah selesai): customer, kode material & ukuran terisi otomatis. */
+    applySchedule(it, r) {
+        it.order_no = r.order_no || '';
+        if (r.customer) it.customer = r.customer;
+        it.material_code = r.material_code || '';
+        if (r.diameter_mm) it.dia = this.commaNum(r.diameter_mm);
+        if (r.thickness_mm !== null && r.thickness_mm !== undefined) it.thickness_mm = this.commaNum(r.thickness_mm);
+        if (r.length_mm !== null && r.length_mm !== undefined) it.length_mm = this.commaNum(r.length_mm);
+    },
+    /* Column "16" atau selang-seling "29/28" → [ganjil, genap]; null bila tidak valid. */
+    columnParts(v) {
+        const m = String(v ?? '').trim().match(/^(\d{1,3})(?:\/(\d{1,3}))?$/);
+        if (!m) return null;
+        const odd = Number(m[1]), even = m[2] !== undefined ? Number(m[2]) : odd;
+        return odd >= 1 && even >= 1 && odd <= this.cfg.maxColumns && even <= this.cfg.maxColumns ? [odd, even] : null;
+    },
+    /* Isi 1 shaft = row × column; selang-seling: baris ganjil × kolom pertama + baris genap × kolom kedua. */
+    perShaft(it) {
+        const rows = Number(it.rows), cols = this.columnParts(it.columns);
+        if (!cols || !Number.isInteger(rows) || rows < 1 || rows > this.cfg.maxRows) return 0;
+        return Math.ceil(rows / 2) * cols[0] + Math.floor(rows / 2) * cols[1];
+    },
+    fillShafts(it, n) {
+        const per = this.perShaft(it);
+        if (!per) return;
+        it.shaft_count = n;
+        this.shaftKeys.forEach((k, idx) => { it[k] = idx < n ? String(per) : ''; });
+    },
+    /* Row / column diubah setelah memilih jumlah shaft: isi shaft ikut dihitung ulang. */
+    refillShafts(it) { if (it.shaft_count) this.fillShafts(it, it.shaft_count); },
+    num(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; },
+    qty(it) { return this.shaftKeys.reduce((s, k) => s + this.num(it[k]), 0) + this.num(it.unset_qty) + this.num(it.edge_qty); },
+    totalQty() { return this.f.items.reduce((s, it) => s + this.qty(it), 0); },
+    summary(it) { return [it.customer, it.box_no && 'Box ' + it.box_no].filter(Boolean).join(' · ') || 'Box baru'; },
+    /* Cek isian di HP dulu (sama dengan aturan server); server tetap memeriksa ulang. */
+    clientErrors() {
+        const e = {}, f = this.f;
+        const put = (k, msg) => { if (msg && !e[k]) e[k] = [msg]; };
+        const blank = (v) => String(v ?? '').trim() === '';
+        const whole = (v) => /^\d+$/.test(String(v ?? '').trim());
+        if (!f.shift) put('shift', 'Pilih shift.');
+        if (f.items.length > this.cfg.maxItems) put('items', `Maksimal ${this.cfg.maxItems} box per form.`);
+        f.items.forEach((it, i) => {
+            const k = (field) => `items.${i}.${field}`;
+            if (blank(it.customer)) put(k('customer'), 'Customer wajib diisi.');
+            if (blank(it.dia)) put(k('dia'), 'Dia wajib diisi.');
+            else if (!/^\d+(?:[.,]\d+)?(?:\s*[\/xX×*]\s*\d+(?:[.,]\d+)?)?$/.test(String(it.dia).trim())) put(k('dia'), 'Dia harus angka (mis. 42,7) atau ukuran pipa kotak (mis. 40/20).');
+            put(k('thickness_mm'), this.decimalError(it.thickness_mm, 'Tebal'));
+            put(k('length_mm'), this.decimalError(it.length_mm, 'Panjang'));
+            if (blank(it.rows)) put(k('rows'), 'Row wajib diisi.');
+            else if (!whole(it.rows) || Number(it.rows) < 1 || Number(it.rows) > this.cfg.maxRows) put(k('rows'), `Row harus angka bulat 1–${this.cfg.maxRows}.`);
+            if (blank(it.columns)) put(k('columns'), 'Column wajib diisi.');
+            else if (!this.columnParts(it.columns)) put(k('columns'), `Column harus angka 1–${this.cfg.maxColumns} atau dua angka berselang-seling, mis. 29/28.`);
+            const per = this.perShaft(it);
+            let gap = false;
+            this.shaftKeys.forEach((key, idx) => {
+                const v = it[key], label = 'ABCDE'[idx];
+                if (!blank(v) && !whole(v)) { put(k(key), `Shaft ${label} harus angka bulat.`); return; }
+                if (blank(v) || Number(v) === 0) { gap = true; return; }
+                if (gap) put(k(key), 'Shaft diisi berurutan mulai dari A (shaft sebelumnya masih kosong).');
+                else if (per && Number(v) > per) put(k(key), `Shaft ${label} maksimal ${per} pcs (row × column).`);
+            });
+            if (blank(it.shaft_a) || Number(it.shaft_a) === 0) put(k('shaft_a'), 'Shaft A wajib diisi (jumlah pipa di shaft pertama).');
+            ['unset_qty', 'edge_qty'].forEach(key => { if (!blank(it[key]) && !whole(it[key])) put(k(key), (key === 'unset_qty' ? 'Unset' : 'Pinggir') + ' harus angka bulat, tidak boleh negatif.'); });
+            if (per && this.num(it.unset_qty) >= per) put(k('unset_qty'), `Unset harus kurang dari isi 1 shaft (${per} pcs). Bila sudah penuh, isi sebagai shaft berikutnya.`);
+            if (blank(it.box_no)) put(k('box_no'), 'No. box wajib diisi.');
+            else if (!/^[A-Za-z0-9\/.\-\s]+$/.test(it.box_no.trim())) put(k('box_no'), 'No. box hanya boleh berisi huruf, angka, spasi, dan tanda - / .');
+            if (blank(it.operator)) put(k('operator'), 'Operator wajib diisi.');
+            if (blank(it.checker)) put(k('checker'), 'Checker wajib diisi.');
+            const photos = (it.photos || []).filter(p => p.id);
+            if ((it.photos || []).some(p => p.error)) put(k('attachments'), 'Ada foto yang gagal diunggah. Hapus foto merah lalu foto ulang.');
+            else if (!photos.length) put(k('attachments'), 'Foto box wajib (kondisi packaging, label & susunan packing).');
+            else if (photos.length > 5) put(k('attachments'), 'Foto box maksimal 5 per baris.');
+        });
+        return e;
+    },
+    save() {
+        const n = (v) => { const s = String(v ?? '').trim(); return s === '' ? null : s; };
+        const dec = (v) => { const s = String(v ?? '').trim().replace(',', '.'); return s === '' ? null : s; };
+        const errors = this.clientErrors();
+        if (Object.keys(errors).length) { this.showErrors(errors); return; }
+        const f = this.f;
+        this.submit({
+            form_date: f.form_date, shift: f.shift ? Number(f.shift) : null, substitute_for_id: this.clean(f.substitute_for_id),
+            items: f.items.map(it => ({
+                customer: n(it.customer), order_no: n(it.order_no), material_code: n(it.material_code),
+                dia: n(it.dia), thickness_mm: dec(it.thickness_mm), length_mm: dec(it.length_mm),
+                rows: n(it.rows), columns: n(it.columns),
+                ...Object.fromEntries(this.shaftKeys.map(k => [k, n(it[k])])),
+                unset_qty: n(it.unset_qty), edge_qty: n(it.edge_qty),
+                box_no: n(it.box_no), operator: n(it.operator), checker: n(it.checker),
+                attachments: (it.photos || []).filter(p => p.id).map(p => p.id),
             })),
         });
     },

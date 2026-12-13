@@ -52,7 +52,7 @@ class RepairReportExport
         $book->getDefaultStyle()->getFont()->setName('Arial')->setSize(9);
         $book->removeSheetByIndex(0);
         foreach ($reports->values() as $i => $report) {
-            $report->loadMissing(['user.employee', 'items.customer']);
+            $report->loadMissing(['user.employee', 'items.customer', 'ncrs']);
             // nama lembar: karakter yang dilarang Excel (: \ / ? * [ ]) dibuang, mis. "Lain-lain: Buffing" → "Lain-lain Buffing"
             $title = preg_replace('#[:\\\\/?*\[\]]+#', ' ', sprintf('%d. Shift %d %s', $i + 1, $report->shift, $report->jobTypeText()));
             $ws = new Worksheet($book, mb_substr(trim(preg_replace('/\s+/', ' ', $title)), 0, 31));
@@ -107,8 +107,6 @@ class RepairReportExport
         }
 
         // ---- identitas laporan (kiri) dan No. NCR / uraian / asal barang (kanan)
-        $start = substr((string) $r->start_time, 0, 5);
-        $end = substr((string) $r->end_time, 0, 5);
         $label = fn (int $row, string $text, string $value) => [$this->text($ws, "A{$row}", $text), $this->text($ws, "C{$row}", ': '.$value)];
         $ws->mergeCells('A5:B5')->mergeCells('A6:B6')->mergeCells('A7:B7')->mergeCells('A8:B8');
         $label(5, 'TANGGAL', $r->form_date->format('d-m-Y'));
@@ -124,20 +122,22 @@ class RepairReportExport
             }
         }
         $ws->getCell('C6')->setValue($shift);
-        $label(7, 'WAKTU KERJA', $start.' s/d '.$end);
+        // beberapa NCR: waktu kerja masing-masing dipisah koma, urutan sama dengan No. NCR
+        $label(7, 'WAKTU KERJA', $r->ncrs->map->workTimeText(' s/d ')->join(', '));
         $this->text($ws, 'A8', 'JENIS PEKERJAAN');
         $row = 8;
         foreach (RepairReport::JOB_TYPES as $key => $text) {
-            $on = $r->job_type === $key;
+            $on = in_array($key, $r->jobTypes(), true);
             $this->text($ws, "C{$row}", ($row === 8 ? ': ' : '  ').($on ? self::ON : self::OFF).' '.mb_strtoupper($text).($key === 'lain' && $on && $r->job_type_other ? ' : '.$r->job_type_other : ''));
             $row++;
         }
 
         $this->text($ws, 'E5', 'No NCR :');
         $ws->mergeCells('F5:J5');
-        $this->text($ws, 'F5', $r->ncr_no ?? '');
+        $this->text($ws, 'F5', $r->ncrText());
         $ws->mergeCells('E6:J7');
-        $this->text($ws, 'E6', $r->description ? '( '.$r->description.' )' : '');
+        $descriptions = $r->ncrs->pluck('description')->filter();
+        $this->text($ws, 'E6', $descriptions->isNotEmpty() ? '( '.$descriptions->join('; ').' )' : '');
         $ws->getStyle('E6')->getAlignment()->setWrapText(true)->setVertical(Alignment::VERTICAL_TOP);
         $this->text($ws, 'K5', 'DARI');
         $row = 6;

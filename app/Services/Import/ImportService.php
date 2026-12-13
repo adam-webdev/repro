@@ -585,7 +585,9 @@ class ImportService
             'orders' => $orders,
             'defects' => DB::table('defect_types')->pluck('id', 'key')->all(),
             'reasons' => DB::table('downtime_reasons')->pluck('id', 'key')->all(),
-            'reasonCategory' => DB::table('downtime_reasons as r')->join('downtime_categories as c', 'c.id', '=', 'r.downtime_category_id')->pluck('c.key', 'r.key')->all(),
+            // alias wajib: kedua tabel punya kolom "key", tanpa alias hasilnya kolom DT => kolom DT (Set Up tidak pernah terhitung)
+            'reasonCategory' => DB::table('downtime_reasons as r')->join('downtime_categories as c', 'c.id', '=', 'r.downtime_category_id')
+                ->select('r.key as reason_key', 'c.key as category_key')->pluck('category_key', 'reason_key')->all(),
         ];
     }
 

@@ -3,10 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\ActivityLog;
+use App\Models\Attachment;
 use App\Models\Customer;
 use App\Models\RepairReport;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Tests\TestCase;
 
@@ -28,10 +31,10 @@ class RepairReportTest extends TestCase
     {
         return array_merge([
             'form_date' => now()->subDay()->toDateString(), 'shift' => 3, 'operator_name' => 'Slamet',
-            'start_time' => '18:00', 'end_time' => '22:00', 'job_type' => 'repair', 'ncr_no' => '156/NCR-SEF/XI/2026',
-            'description' => 'Repair buffing + poles', 'source' => 'reprocessing',
+            'job_type' => ['repair'], 'source' => 'reprocessing',
+            'ncrs' => [['ncr_no' => '156/NCR-SEF/XI/2026', 'start_time' => '18:00', 'end_time' => '22:00', 'description' => 'Repair buffing + poles']],
             'items' => [array_merge([
-                'customer' => 'MITSUBISHI MOTORS', 'order_no' => '452948', 'spec' => 'JIS G3445', 'material_code' => 'TCB 23 BEA', 'batch_no' => '5262821-00',
+                'customer' => 'MITSUBISHI MOTORS', 'order_no' => '452948', 'material_code' => 'TCB 23 BEA', 'batch_no' => '5262821-00',
                 'dia' => '31,8', 'thickness_mm' => '6,3', 'length_mm' => '7940', 'ok_qty' => 515, 'ng_qty' => 1, 'note' => '9x cacat marking',
             ], $item)],
         ], $overrides);
@@ -106,7 +109,7 @@ class RepairReportTest extends TestCase
     {
         $karu = $this->user('karu', 'Kurniawan');
         $supervisor = $this->user('produksi', 'Supervisor');
-        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['job_type' => 'lain', 'job_type_other' => 'Buffing / poles: ulang']))->assertOk();
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['job_type' => ['lain'], 'job_type_other' => 'Buffing / poles: ulang']))->assertOk();
         $report = RepairReport::sole();
 
         $response = $this->actingAs($supervisor)->get(route('forms.repair.export', $report))->assertOk();
@@ -117,6 +120,34 @@ class RepairReportTest extends TestCase
 
         $this->assertSame(['1. Shift 3 Lain-lain Buffing po'], $book->getSheetNames()); // ":" dan "/" dilarang di nama lembar Excel
         $this->assertSame('  ☑ LAIN-LAIN : Buffing / poles: ulang', $book->getActiveSheet()->getCell('C11')->getValue());
+    }
+
+    public function test_one_report_holds_several_ncrs_each_with_its_own_work_time_and_description(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $supervisor = $this->user('produksi', 'Supervisor');
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['ncrs' => [
+            ['ncr_no' => '156/NCR-SEF/XI/2026', 'start_time' => '07:00', 'end_time' => '09:00', 'description' => 'Buffing'],
+            ['ncr_no' => '157/NCR-SEF/XI/2026', 'start_time' => '10:00', 'end_time' => '12:30', 'description' => null],
+        ]]))->assertOk();
+        $report = RepairReport::sole();
+
+        $this->assertSame(['07:00 – 09:00, 10:00 – 12:30', '156/NCR-SEF/XI/2026, 157/NCR-SEF/XI/2026'], [$report->workTimeText(), $report->ncrText()]);
+        $this->assertSame(['07:00', '12:30'], [substr($report->start_time, 0, 5), substr($report->end_time, 0, 5)]); // ringkasan untuk urutan daftar
+        $this->actingAs($karu)->get(route('forms.repair.edit', $report))->assertOk()
+            ->assertViewHas('payload', fn (array $p) => count($p['ncrs']) === 2 && $p['ncrs'][1] === ['ncr_no' => '157/NCR-SEF/XI/2026', 'start_time' => '10:00', 'end_time' => '12:30', 'description' => null]);
+        $this->actingAs($karu)->get(route('forms.repair.show', $report))->assertOk()->assertSee('NCR 157/NCR-SEF/XI/2026')->assertSee('10:00 – 12:30');
+
+        // edit: NCR kedua dihapus
+        $this->actingAs($karu)->putJson(route('forms.repair.update', $report), $this->payload(['ncrs' => [['ncr_no' => '156/NCR-SEF/XI/2026', 'start_time' => '07:00', 'end_time' => '09:00']]]))->assertOk();
+        $this->assertSame(['156/NCR-SEF/XI/2026'], $report->ncrs()->pluck('ncr_no')->all());
+
+        $response = $this->actingAs($supervisor)->get(route('forms.repair.export', $report))->assertOk();
+        $path = tempnam(sys_get_temp_dir(), 'qcc');
+        file_put_contents($path, $response->streamedContent());
+        $ws = IOFactory::load($path)->getActiveSheet();
+        unlink($path);
+        $this->assertSame([': 07:00 s/d 09:00', '156/NCR-SEF/XI/2026'], [$ws->getCell('C7')->getValue(), $ws->getCell('F5')->getValue()]);
     }
 
     public function test_html_in_a_customer_name_is_not_offered_or_stored(): void
@@ -144,22 +175,69 @@ class RepairReportTest extends TestCase
         $karu = $this->user('karu', 'Kurniawan');
         $this->actingAs($karu);
 
-        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => null, 'source' => null, 'start_time' => null, 'items' => []]))
-            ->assertStatus(422)->assertJsonValidationErrors(['job_type', 'source', 'start_time', 'items']);
-        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => 'lain', 'source' => 'lain', 'end_time' => '18:00']))
+        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => null, 'source' => null, 'ncrs' => [['ncr_no' => 'A/1', 'start_time' => null, 'end_time' => '20:00']], 'items' => []]))
+            ->assertStatus(422)->assertJsonValidationErrors(['job_type', 'source', 'ncrs.0.start_time', 'items']);
+        $this->postJson(route('forms.repair.store'), $this->payload(['ncrs' => []]))->assertStatus(422)->assertJsonValidationErrors(['ncrs' => 'Isi minimal satu No. NCR / waktu kerja.']);
+        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => ['sortir', 'lain'], 'source' => 'lain', 'ncrs' => [['ncr_no' => '1/NCR', 'start_time' => '07:00', 'end_time' => '09:00'], ['ncr_no' => '2/NCR', 'start_time' => '18:00', 'end_time' => '18:00']]]))
             ->assertStatus(422)->assertJsonValidationErrors([
                 'job_type_other' => 'Tulis jenis pekerjaan lain-lain.',
                 'source_other' => 'Tulis asal barang lainnya.',
-                'end_time' => 'Jam selesai tidak boleh sama dengan jam mulai.',
+                'ncrs.1.end_time' => 'Jam selesai tidak boleh sama dengan jam mulai.',
             ]);
-        $this->postJson(route('forms.repair.store'), $this->payload([], ['customer' => '', 'dia' => '31,812', 'ok_qty' => -1]))
-            ->assertStatus(422)->assertJsonValidationErrors(['items.0.customer', 'items.0.dia', 'items.0.ok_qty']);
+        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => ['repair', 'cat']]))
+            ->assertStatus(422)->assertJsonValidationErrors(['job_type.1' => 'Jenis pekerjaan tidak valid.']);
+        // No. batch wajib, kode material opsional
+        $this->postJson(route('forms.repair.store'), $this->payload([], ['customer' => '', 'dia' => '31,812', 'ok_qty' => -1, 'batch_no' => '', 'material_code' => '']))
+            ->assertStatus(422)->assertJsonValidationErrors(['items.0.customer', 'items.0.dia', 'items.0.ok_qty', 'items.0.batch_no'])
+            ->assertJsonMissingValidationErrors('items.0.material_code');
         $this->postJson(route('forms.repair.store'), $this->payload([], ['note' => '']))
             ->assertStatus(422)->assertJsonValidationErrors(['items.0.note' => 'Keterangan wajib diisi karena ada NG.']);
 
-        // tanpa NG keterangan boleh kosong; "Lain-lain" & "Lainnya" tersimpan dengan isiannya
-        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => 'lain', 'job_type_other' => 'Buffing', 'source' => 'lain', 'source_other' => 'Gudang FG'], ['ng_qty' => null, 'note' => '']))->assertOk();
-        $this->assertSame(['Lain-lain: Buffing', 'Gudang FG', 0], [RepairReport::sole()->jobTypeText(), RepairReport::sole()->sourceText(), RepairReport::sole()->items->sole()->ng_qty]);
+        // tanpa NG keterangan boleh kosong; jenis pekerjaan boleh lebih dari satu; "Lain-lain" & "Lainnya" tersimpan dengan isiannya
+        $this->postJson(route('forms.repair.store'), $this->payload(['job_type' => ['lain', 'sortir', 'repair'], 'job_type_other' => 'Buffing', 'source' => 'lain', 'source_other' => 'Gudang FG'], ['ng_qty' => null, 'note' => '']))->assertOk();
+        $this->assertSame(['Sortir, Repair, Lain-lain: Buffing', 'Gudang FG', 0], [RepairReport::sole()->jobTypeText(), RepairReport::sole()->sourceText(), RepairReport::sole()->items->sole()->ng_qty]);
+        $this->get(route('forms.repair.edit', RepairReport::sole()))->assertOk()->assertViewHas('payload', fn (array $p) => $p['job_type'] === ['sortir', 'repair', 'lain']);
+    }
+
+    public function test_mp_photos_are_optional_kept_on_edit_and_private_to_the_owner(): void
+    {
+        Storage::fake('local');
+        $karu = $this->user('karu', 'Kurniawan');
+        $other = $this->user('karu', 'Purwadi');
+        $upload = function (User $by): int {
+            $path = 'evidence/'.uniqid().'.jpg';
+            Storage::disk('local')->put($path, 'foto');
+
+            return DB::table('attachments')->insertGetId(['user_id' => $by->id, 'path' => $path, 'created_at' => now(), 'updated_at' => now()]);
+        };
+
+        // tanpa foto tetap bisa disimpan; form hanya menampilkan isian Foto laporan (Foto MP sudah dihapus)
+        $this->actingAs($karu)->get(route('forms.repair.create'))->assertOk()->assertSee('Foto laporan')->assertDontSee('Foto MP');
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload())->assertOk();
+        $report = RepairReport::sole();
+        $this->assertCount(0, $report->attachments);
+
+        // foto milik karu lain tidak bisa ditempel
+        $this->actingAs($karu)->putJson(route('forms.repair.update', $report), $this->payload(['attachments' => [$upload($other)]]))
+            ->assertStatus(422)->assertJsonValidationErrors('attachments');
+
+        [$kept, $removed] = [$upload($karu), $upload($karu)];
+        $this->actingAs($karu)->putJson(route('forms.repair.update', $report), $this->payload(['attachments' => [$kept, $removed]]))->assertOk();
+        $this->assertEqualsCanonicalizing([$kept, $removed], $report->attachments()->pluck('id')->all());
+        $this->assertSame(RepairReport::REPORT_PHOTO, Attachment::find($kept)->purpose);
+
+        // edit: foto yang dibuang dihapus beserta filenya, yang tetap tidak berubah
+        $removedPath = Attachment::find($removed)->path;
+        $this->actingAs($karu)->putJson(route('forms.repair.update', $report), $this->payload(['attachments' => [$kept]]))->assertOk();
+        $this->assertSame([$kept], $report->attachments()->pluck('id')->all());
+        $this->assertNull(Attachment::find($removed));
+        Storage::disk('local')->assertMissing($removedPath);
+
+        $photo = Attachment::find($kept);
+        $this->actingAs($karu)->get(route('forms.repair.show', $report))->assertOk()->assertSee($photo->url(), false);
+        $this->actingAs($karu)->get($photo->url())->assertOk();
+        $this->actingAs($other)->get($photo->url())->assertForbidden();
+
     }
 
     public function test_only_the_owner_edits_and_other_karus_cannot_see_the_report(): void

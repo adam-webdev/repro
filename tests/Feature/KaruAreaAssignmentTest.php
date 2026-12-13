@@ -26,7 +26,7 @@ class KaruAreaAssignmentTest extends TestCase
         parent::setUp();
         $this->area1 = Area::create(['name' => 'Area 01']);
         $this->area2 = Area::create(['name' => 'Area 02']);
-        $this->machine = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
+        $this->machine = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP', 'area_id' => $this->area2->id]); // form diisi di Area 02: mesin harus dari area itu
         FormOption::create(['group' => 'compliance', 'label' => 'Penggunaan APD', 'sort' => 1]);
         FormOption::create(['group' => 'visual', 'label' => 'OK']);
         FormOption::create(['group' => 'jig', 'label' => 'JIG Panjang']);

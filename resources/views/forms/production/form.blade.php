@@ -8,6 +8,7 @@
         'action' => $form ? route('forms.production.update', $form) : route('forms.production.store'),
         'method' => $form ? 'PUT' : 'POST',
         'uploadUrl' => route('attachments.store'),
+        'scheduleUrl' => route('schedules.search'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
     ];
@@ -53,11 +54,14 @@
                             @include('forms._machine_search', ['model' => 'it.machine_id', 'list' => 'machinesFor(it)', 'error' => '`items.${i}.machine_id`', 'onPick' => 'pickMachine(it)'])
                             <span class="field-err" x-text="err(`items.${i}.machine_id`)"></span>
                         </div>
-                        <label class="block">
-                            <span class="label">No. PRO *</span>
-                            <input class="input" x-model="it.order_no" inputmode="numeric" maxlength="20" placeholder="No. order, mis. 408894" @input="it.order_no = $event.target.value.replace(/\D+/g, ''); $event.target.value = it.order_no" :class="err(`items.${i}.order_no`) && 'is-invalid'" :data-error="err(`items.${i}.order_no`) ? 1 : null">
+                        <div class="block">
+                            <span class="label">No. PRO * <span class="font-normal" style="color:var(--muted)">(cari dari schedule)</span></span>
+                            @include('forms._schedule_search', ['target' => 'it', 'display' => 'it.order_no', 'empty' => 'Cari No. PRO / customer', 'error' => '`items.${i}.order_no`', 'manual' => 'pro'])
                             <span class="field-err" x-text="err(`items.${i}.order_no`)"></span>
-                        </label>
+                            <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="it.schedule" x-cloak
+                                  x-text="it.schedule ? [it.schedule.customer, 'schedule ' + scheduleDay(it.schedule.date), it.schedule.pro_ok ? 'sudah ' + nfmt(it.schedule.pro_ok) + (it.schedule.pro_plan ? ' dari ' + nfmt(it.schedule.pro_plan) + ' · sisa ' + nfmt(it.schedule.remaining ?? 0) + ' (qty planning = sisa)' : ' pcs') : null].filter(Boolean).join(' · ') : ''"></span>
+                            <span class="block text-[12px] mt-0.5" style="color:var(--accent)" x-show="it.schedule?.last" x-cloak x-text="scheduleLast(it.schedule?.last)"></span>
+                        </div>
                         <label class="block">
                             <span class="label">Dimensi *</span>
                             <input class="input" x-model="it.dimension" placeholder="mis. Ø10 × 1,3 × 862" :class="err(`items.${i}.dimension`) && 'is-invalid'" :data-error="err(`items.${i}.dimension`) ? 1 : null">
@@ -96,12 +100,12 @@
                         <div class="text-[12px] font-semibold uppercase tracking-wider" style="color:var(--muted)">Problem (Set Up / Bongkar / DT)</div>
                         <span class="text-[12px]" style="color:var(--muted)" x-text="`Set up ${totalMinutes(it, 'setup')} mnt · Bongkar ${totalMinutes(it, 'bongkar')} mnt · DT ${totalMinutes(it, 'dt')} mnt`"></span>
                     </div>
-                    {{-- jatah menit = waktu kerja − cutting time; lebih dari itu tidak bisa disimpan (isian tidak direset) --}}
+                    {{-- selisih waktu kerja − cutting time wajib pas diisi Set Up + Bongkar + DT; kurang / lebih tidak bisa disimpan (isian tidak direset) --}}
                     <div class="rounded-xl px-3 py-2 text-[12.5px] flex items-start gap-2"
-                         :style="overMinutes(it) || err(`items.${i}.problem_minutes`) ? 'background:color-mix(in srgb, var(--bad) 10%, transparent);color:var(--bad)' : 'background:var(--surface-2);color:var(--ink-2)'"
-                         :data-error="overMinutes(it) || err(`items.${i}.problem_minutes`) ? 1 : null">
+                         :style="budgetBad(it, err(`items.${i}.problem_minutes`)) ? 'background:color-mix(in srgb, var(--bad) 10%, transparent);color:var(--bad)' : 'background:var(--surface-2);color:var(--ink-2)'"
+                         :data-error="budgetBad(it, err(`items.${i}.problem_minutes`)) ? 1 : null">
                         <x-icon name="info" :size="15" class="shrink-0 mt-0.5" />
-                        <span x-text="overMinutes(it) ? budgetText(it) : (err(`items.${i}.problem_minutes`) || budgetText(it))"></span>
+                        <span x-text="spareMinutes(it) !== null ? budgetText(it) : (err(`items.${i}.problem_minutes`) || budgetText(it))"></span>
                     </div>
                     <template x-for="(p, j) in it.problems" :key="j">
                         <div class="rounded-xl p-3 space-y-2" style="background:var(--surface-2)">
