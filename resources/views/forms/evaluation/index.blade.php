@@ -1,7 +1,8 @@
 <x-layouts.app title="Form Daily Supervisor">
     @if ($canCreate)
         <x-slot:actions>
-            <a href="{{ route('forms.evaluation.create') }}" class="btn btn-primary"><x-icon name="plus" :size="16" /><span class="hidden sm:inline">Isi form</span></a>
+            {{-- isi form selalu lewat kartu area (area & mesinnya terkunci); tanggal baru belum ada di daftar, jadi buka kartu area hari ini --}}
+            <a href="{{ route('forms.evaluation.day', now()->toDateString()) }}" class="btn btn-primary"><x-icon name="map-pin" :size="16" /><span class="hidden sm:inline">Pilih area hari ini</span></a>
         </x-slot:actions>
     @endif
 <div class="space-y-4">
@@ -12,7 +13,7 @@
             <div class="card-pad text-center py-12">
                 <div class="text-[15px] font-semibold">Belum ada pengecekan pada periode ini</div>
                 <p class="text-[13px] mt-1" style="color:var(--muted)">Form daily supervisor diisi saat ada masalah atau sewaktu-waktu.</p>
-                @if ($canCreate)<a href="{{ route('forms.evaluation.create') }}" class="btn btn-primary mt-4"><x-icon name="plus" :size="16" />Isi Form Daily Supervisor</a>@endif
+                @if ($canCreate)<a href="{{ route('forms.evaluation.day', now()->toDateString()) }}" class="btn btn-primary mt-4"><x-icon name="map-pin" :size="16" />Pilih area hari ini</a>@endif
             </div>
         @else
             <div class="card-pad !py-3 border-b" style="border-color:var(--border)">

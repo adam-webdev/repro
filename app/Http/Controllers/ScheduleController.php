@@ -228,6 +228,8 @@ class ScheduleController extends Controller
             'diameter_mm' => $s->diameter_mm, 'thickness_mm' => $dec($s->thickness_mm), 'length_mm' => $dec($s->length_mm),
             'start_at' => $s->start_at?->format('Y-m-d\TH:i'), 'finish_at' => $s->finish_at?->format('Y-m-d\TH:i'),
             'std_per_hour' => $s->std_per_hour, 'material_lt' => $s->material_lt, 'planned_qty' => $s->planned_qty,
+            'planned_kg' => $dec($s->planned_kg), 'setup_time' => $dec($s->setup_time), 'work_time' => $dec($s->work_time),
+            'remarks' => $s->remarks, 'total_hours' => $dec($s->total_hours),
         ];
     }
 
@@ -258,6 +260,11 @@ class ScheduleController extends Controller
             'std_per_hour' => 'nullable|integer|min:0|max:1000000',
             'material_lt' => 'nullable|string|max:60',
             'planned_qty' => 'nullable|integer|min:0|max:10000000',
+            'planned_kg' => 'nullable|numeric|min:0|max:9999999999',
+            'setup_time' => 'nullable|numeric|min:0|max:99999999',
+            'work_time' => 'nullable|numeric|min:0|max:99999999',
+            'remarks' => 'nullable|string|max:191',
+            'total_hours' => 'nullable|numeric|min:0|max:99999999',
         ], [
             'order_no.regex' => 'No. PRO hanya boleh berisi angka.',
             'customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
@@ -268,7 +275,8 @@ class ScheduleController extends Controller
         ], [
             'schedule_date' => 'Tanggal', 'machine_id' => 'Mesin', 'order_no' => 'No. PRO', 'material_code' => 'Kode material',
             'diameter_mm' => 'D', 'thickness_mm' => 'T', 'length_mm' => 'L', 'start_at' => 'Start', 'finish_at' => 'Finish',
-            'std_per_hour' => 'STD pc/jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning',
+            'std_per_hour' => 'Pcs / jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning pcs',
+            'planned_kg' => 'Planning kg', 'setup_time' => 'Set up', 'work_time' => 'Jam kerja', 'remarks' => 'Remarks', 'total_hours' => 'Total jam',
         ]);
         // PRO yang sudah Selesai / Cancel tidak bisa ditambahkan / dipindah ke baris lain
         if (filled($d['order_no'] ?? null) && $d['order_no'] !== $schedule?->order_no
@@ -278,7 +286,7 @@ class ScheduleController extends Controller
         $d['diameter_mm'] = ProductionSchedule::normalizeDiameter($d['diameter_mm'] ?? null) ?: null;
         $name = Customer::normalizeName($d['customer'] ?? null);
         unset($d['customer']);
-        foreach (['material_code', 'ps', 'spec', 'material_lt'] as $k) {
+        foreach (['material_code', 'ps', 'spec', 'material_lt', 'remarks'] as $k) {
             $d[$k] = filled($d[$k] ?? null) ? strip_tags(trim($d[$k])) : null;
         }
 

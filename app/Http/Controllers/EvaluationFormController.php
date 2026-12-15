@@ -178,14 +178,22 @@ class EvaluationFormController extends Controller
         return $this->downloadFile($export->build($checks), $export->filename($form->form_date, 'shift'.$form->shift.'-'.$form->id));
     }
 
-    public function create(Request $request): View
+    /**
+     * Form baru hanya dari tombol + / "Tambah pengecekan" di kartu area: tanggal & area sudah terisi dan terkunci.
+     * Tanpa area yang valid diarahkan ke kartu area tanggal itu (atau hari ini) untuk memilih area dulu.
+     */
+    public function create(Request $request): View|RedirectResponse
     {
+        $date = rescue(fn () => $request->filled('date') ? $this->parseDate($request->string('date')) : null, null, false);
+        $areaId = Area::whereKey($request->integer('area_id'))->value('id');
+        if (! $areaId) {
+            return redirect()->route('forms.evaluation.day', $date ?? now()->toDateString())
+                ->with('success', 'Pilih kartu area dulu (tombol + di kartu) untuk mengisi Form Daily Supervisor.');
+        }
+
         return view('forms.evaluation.form', [
             'form' => null, 'config' => $this->service->formConfig(), 'payload' => null,
-            'defaults' => [
-                'form_date' => rescue(fn () => $request->filled('date') ? $this->parseDate($request->string('date')) : null, null, false),
-                'area_id' => Area::whereKey($request->integer('area_id'))->value('id'),
-            ],
+            'defaults' => ['form_date' => $date, 'area_id' => $areaId],
         ]);
     }
 

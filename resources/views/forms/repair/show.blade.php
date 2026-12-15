@@ -3,7 +3,7 @@
     <div class="max-w-4xl space-y-4">
         @include('forms._show_header', [
             'kind' => 'Laporan Hasil Sortir / Rework / Repair · QCC/QM/29',
-            'editRoute' => 'forms.repair.edit', 'deleteRoute' => 'forms.repair.destroy', 'areaLabel' => $form->jobTypeText(),
+            'editRoute' => 'forms.repair.edit', 'deleteRoute' => 'forms.repair.destroy', 'areaLabel' => collect([$form->machine?->code, $form->jobTypeText()])->filter()->join(' · '),
             'exportRoute' => 'forms.repair.export', 'exportLabel' => 'Export QCC/QM/29',
         ])
 

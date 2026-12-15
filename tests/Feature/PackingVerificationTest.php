@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\ActivityLog;
 use App\Models\Attachment;
+use App\Models\Machine;
 use App\Models\PackingVerification;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -16,10 +17,13 @@ class PackingVerificationTest extends TestCase
 {
     use RefreshDatabase;
 
+    private Machine $machine;
+
     protected function setUp(): void
     {
         parent::setUp();
         Storage::fake('local');
+        $this->machine = Machine::where('code', 'M&P-502')->sole(); // dibuat migrasi mesin packing & repair
     }
 
     private function user(string $role, string $name): User
@@ -45,7 +49,7 @@ class PackingVerificationTest extends TestCase
     private function payload(User $karu, array $item = [], array $overrides = []): array
     {
         return array_merge([
-            'form_date' => now()->subDay()->toDateString(), 'shift' => 1,
+            'form_date' => now()->subDay()->toDateString(), 'shift' => 1, 'machine_id' => $this->machine->id,
             'items' => [array_merge([
                 'customer' => 'ASTEMO', 'order_no' => '500000453485', 'dia' => '28,6', 'thickness_mm' => '1,6', 'length_mm' => '520',
                 'rows' => '14', 'columns' => '29/28', 'shaft_a' => '399', 'shaft_b' => '399', 'unset_qty' => '2',
@@ -61,7 +65,7 @@ class PackingVerificationTest extends TestCase
 
         $this->actingAs($karu)->get(route('forms.production.day', $date))->assertOk()
             ->assertSee('Packing')->assertSee('Belum ada verifikasi')->assertSee(route('forms.packing-verification.create', ['date' => $date]));
-        $this->actingAs($karu)->get(route('forms.packing-verification.create', ['date' => $date]))->assertOk()->assertSee('PRD/PP/27')
+        $this->actingAs($karu)->get(route('forms.packing-verification.create', ['date' => $date]))->assertOk()->assertSee('PRD/PP/27')->assertSee('Pola susunan')->assertSee('Visual susunan')
             ->assertDontSee('Nama operator *')->assertDontSee('wajib diisi.</p>', false)->assertDontSee('@if')->assertDontSee('@endif');
         // form lain tetap menampilkan keterangan isian wajib di kartu atas, tanpa kode Blade mentah
         $this->actingAs($karu)->get(route('forms.repair.create'))->assertOk()
@@ -98,6 +102,9 @@ class PackingVerificationTest extends TestCase
         $store(['shaft_a' => null, 'shaft_b' => '399'])->assertStatus(422)->assertJsonValidationErrors(['items.0.shaft_a', 'items.0.shaft_b']);
         $store(['shaft_a' => '400'])->assertStatus(422)->assertJsonValidationErrors(['items.0.shaft_a' => 'Shaft A maksimal 399 pcs (row × column).']);
         $store(['unset_qty' => '399'])->assertStatus(422)->assertJsonValidationErrors('items.0.unset_qty');
+        // pola ganjil-genap dengan column genap belum diisi ("24/") ditolak
+        $store(['columns' => '24/'])->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.columns' => 'Column harus angka 1–200. Pola ganjil-genap: column ganjil & genap, mis. 24/23.']);
         $store(['columns' => '29/abc'])->assertStatus(422)->assertJsonValidationErrors('items.0.columns');
         $store(['columns' => '0'])->assertStatus(422)->assertJsonValidationErrors('items.0.columns');
         $store(['rows' => '0'])->assertStatus(422)->assertJsonValidationErrors('items.0.rows');
@@ -154,7 +161,8 @@ class PackingVerificationTest extends TestCase
         $this->actingAs($other)->get(route('forms.packing-verification.day', $date))->assertOk()->assertDontSee('ASTEMO');
 
         $this->actingAs($supervisor)->get(route('forms.packing-verification.day', $date))->assertOk()->assertSee('ASTEMO')->assertSee('Kurniawan');
-        $this->actingAs($supervisor)->get(route('forms.packing-verification.show', $form))->assertOk()->assertDontSee(route('forms.packing-verification.edit', $form));
+        $this->actingAs($supervisor)->get(route('forms.packing-verification.show', $form))->assertOk()->assertDontSee(route('forms.packing-verification.edit', $form))
+            ->assertSee('Visual susunan')->assertSee('window.pipeSvg(14, 29, 28, 399, 11)', false); // shaft A penuh: 14 row × 29/28
         $this->actingAs($supervisor)->get(route('forms.packing-verification.edit', $form))->assertForbidden();
 
         $this->actingAs($karu)->delete(route('forms.packing-verification.destroy', $form))->assertRedirect(route('forms.packing-verification.day', $date));
@@ -192,5 +200,44 @@ class PackingVerificationTest extends TestCase
         $book = $load($this->actingAs($supervisor)->get(route('forms.packing-verification.day-export', $date))->assertOk()->assertDownload("verifikasi-packing_{$date}.xlsx"));
         $this->assertSame(2, $book->getSheetCount());
         $this->assertSame(['ASTEMO', 'YAMAHA', null], [$book->getSheet(0)->getCell('G11')->getValue(), $book->getSheet(1)->getCell('G11')->getValue(), $book->getSheet(1)->getCell('G12')->getValue()]);
+    }
+
+    public function test_karu_deletes_several_own_forms_at_once_and_their_date_is_listed(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $other = $this->user('karu', 'Purwadi');
+        $this->actingAs($karu)->postJson(route('forms.packing-verification.store'), $this->payload($karu))->assertOk();
+        $this->actingAs($karu)->postJson(route('forms.packing-verification.store'), $this->payload($karu, [], ['shift' => 2]))->assertOk();
+        $this->actingAs($other)->postJson(route('forms.packing-verification.store'), $this->payload($other, [], ['shift' => 3]))->assertOk();
+        [$first, $second, $foreign] = PackingVerification::orderBy('id')->get()->all();
+        $date = $first->form_date->toDateString();
+
+        $this->actingAs($karu)->get(route('forms.production.index'))->assertOk()
+            ->assertSee(route('forms.production.day', $date))->assertSee('Belum ada form rekapan mesin · 2 verifikasi packing');
+        $this->actingAs($karu)->get(route('forms.packing-verification.day', $date))->assertOk()->assertSee(route('forms.packing-verification.destroy-many'));
+        $this->actingAs($karu)->post(route('forms.packing-verification.destroy-many'), ['ids' => [$foreign->id]])->assertForbidden();
+
+        $this->actingAs($karu)->post(route('forms.packing-verification.destroy-many'), ['ids' => [$first->id, $second->id]])
+            ->assertRedirect(route('forms.packing-verification.day', $date));
+        $this->assertSoftDeleted($first);
+        $this->assertSoftDeleted($second);
+        $this->assertNotSoftDeleted($foreign);
+        $this->assertSame(1, Attachment::count(), 'foto box form yang dihapus ikut terhapus, foto form karu lain tetap');
+    }
+
+    public function test_packing_machine_is_required_and_must_be_a_packing_machine(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $repair = Machine::where('code', 'REP-501')->sole();
+
+        $this->actingAs($karu)->get(route('forms.packing-verification.create'))->assertOk()
+            ->assertSee('Mesin packing *')->assertSee('M&amp;P-502', false)->assertDontSee('REP-501');
+        $this->actingAs($karu)->postJson(route('forms.packing-verification.store'), $this->payload($karu, [], ['machine_id' => $repair->id]))
+            ->assertStatus(422)->assertJsonValidationErrors('machine_id');
+
+        $this->actingAs($karu)->postJson(route('forms.packing-verification.store'), $this->payload($karu))->assertOk();
+        $form = PackingVerification::sole();
+        $this->assertSame($this->machine->id, $form->machine_id);
+        $this->actingAs($karu)->get(route('forms.packing-verification.show', $form))->assertOk()->assertSee('Packing · M&amp;P-502', false);
     }
 }

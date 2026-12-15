@@ -1,4 +1,4 @@
-{{-- Hasil check sheet CS MTM satu pengecekan ($c) seperti kolom J–U kertas: hasil ukur 1–5 + judge per titik, lalu appearance. --}}
+{{-- Hasil check sheet CS MTM satu pengecekan ($c) seperti kolom J–U kertas: hasil ukur + judge per titik, lalu appearance. --}}
 @php
     $cs = \App\Services\CsMtmSheet::class;
     $sheet = $c->check_sheet ?? [];
@@ -15,7 +15,7 @@
                 <th>Instrument</th>
                 <th>Titik</th>
                 @for ($n = 1; $n <= $cs::SAMPLES; $n++)
-                    <th class="sheet-sub min-w-[56px]">{{ $n }}</th>
+                    <th class="sheet-sub min-w-[56px]">{{ $cs::SAMPLES > 1 ? $n : 'Hasil ukur' }}</th>
                 @endfor
                 <th class="text-center">Judge</th>
             </tr>

@@ -48,6 +48,23 @@
                 </div>
                 <span class="field-err" x-text="err('packing_area')"></span>
             </div>
+        @elseif (isset($processMachines))
+            {{-- Verifikasi Packing / Laporan Repair: mesin packing (M&P) / mesin repair (REP), terpisah dari area produksi --}}
+            <label class="block">
+                <span class="label">{{ $processMachineLabel }} *</span>
+                <select class="input w-full" x-model="f.machine_id" :class="err('machine_id') && 'is-invalid'" :data-error="err('machine_id') ? 1 : null">
+                    <option value="">Pilih mesin</option>
+                    @foreach ($processMachines as $m)<option value="{{ $m->id }}">{{ $m->code }}</option>@endforeach
+                </select>
+                <span class="field-err" x-text="err('machine_id')"></span>
+            </label>
+        @elseif (! empty($fixedArea))
+            {{-- $fixedArea: form dibuka dari kartu area (atau form lama ber-area): area tetap, tanpa dropdown; area lain lewat kartu area lain --}}
+            <div>
+                <span class="label">Area</span>
+                <div class="input flex items-center gap-2 font-medium" style="background:var(--surface-2)" aria-readonly="true"><x-icon name="map-pin" :size="15" />{{ $fixedArea->name }}</div>
+                <span class="block text-[12px] mt-1" style="color:var(--muted)">Mesin hanya dari {{ $fixedArea->name }}. Untuk area lain, buka kartu area tersebut.</span>
+            </div>
         @elseif (empty($noArea)) {{-- $noArea: laporan tanpa area (mis. Laporan Sortir / Rework / Repair) --}}
             <label class="block">
                 <span class="label">Area{{ $ctx['substituteAccount'] ? ' *' : '' }}</span>
@@ -79,5 +96,5 @@
     @isset($headerExtra)
         @include($headerExtra)
     @endisset
-    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin{{ ! empty($areaMachines) ? ' (mesin sesuai area yang dipilih)' : '' }}{!! empty($noPerson) ? '; <b>'.e($personField['label']).'</b> wajib diisi' : '' !!}.</p>
+    <p class="text-[12px]" style="color:var(--muted)">Kepala Regu terisi otomatis dari akun yang login. Tanggal boleh diisi mundur (back date). Semua karu bisa input di semua area &amp; mesin{{ ! empty($areaMachines) || ! empty($fixedArea) ? ' (mesin sesuai area yang dipilih)' : '' }}{!! empty($noPerson) ? '; <b>'.e($personField['label']).'</b> wajib diisi' : '' !!}.</p>
 </div>

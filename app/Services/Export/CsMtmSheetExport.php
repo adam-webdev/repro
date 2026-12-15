@@ -11,7 +11,7 @@ use ZipArchive;
 
 /**
  * Export check sheet CS MTM: satu pengecekan mesin EXSW = satu lembar salinan "CONTOH CHECK SHEET (6)"
- * dari resources/templates/cs-mtm.xlsx, diisi hasil ukur 1–5 (P–T) + judge (U) dan tanggal.
+ * dari resources/templates/cs-mtm.xlsx, diisi hasil ukur (kolom P = "1"; Q–T kosong karena cukup satu ukuran) + judge (U) dan tanggal.
  *
  * Template diolah langsung di tingkat XML (bukan dibaca ulang PhpSpreadsheet) supaya lembarnya tetap sama persis:
  * gambar skema, kotak "t : 5,3 mm", simbol special characteristic (objek OLE), ukuran kolom & area cetak tidak hilang.
@@ -134,7 +134,7 @@ class CsMtmSheetExport
         return sprintf('CS-MTM_%s_%s.xlsx', $date->format('Y-m-d'), trim(preg_replace('/[^A-Za-z0-9]+/', '-', $label), '-') ?: 'export');
     }
 
-    /** Isi sel lembar: tanggal, hasil ukur 1–5, judge, judge appearance, dan catatan mesin / jam / karu. */
+    /** Isi sel lembar: tanggal, hasil ukur, judge, judge appearance, dan catatan mesin / jam / karu. */
     private function fill(string $xml, EvaluationCheck $check): string
     {
         $sheet = $check->check_sheet ?? [];

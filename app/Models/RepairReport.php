@@ -36,6 +36,11 @@ class RepairReport extends Model
         return $this->morphMany(Attachment::class, 'attachable')->orderBy('id');
     }
 
+    public function machine()
+    {
+        return $this->belongsTo(Machine::class);
+    }
+
     public function user()
     {
         return $this->belongsTo(User::class)->withTrashed();
@@ -112,10 +117,11 @@ class RepairReport extends Model
 
     public function snapshot(): array
     {
-        $this->load(['items.customer', 'attachments', 'ncrs']);
+        $this->load(['items.customer', 'attachments', 'ncrs', 'machine']);
         $out = [
             'Tanggal' => $this->form_date->format('d/m/Y'),
             'Shift' => $this->shift,
+            'Mesin' => $this->machine?->code,
             'Jenis pekerjaan' => $this->jobTypeText(),
             'Dari' => $this->sourceText(),
             'Foto laporan' => $this->attachments->count().' foto',

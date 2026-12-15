@@ -26,6 +26,11 @@ class PackingVerification extends Model
         return $this->hasMany(PackingVerificationItem::class)->orderBy('seq');
     }
 
+    public function machine()
+    {
+        return $this->belongsTo(Machine::class);
+    }
+
     public function user()
     {
         return $this->belongsTo(User::class)->withTrashed();
@@ -58,8 +63,8 @@ class PackingVerification extends Model
 
     public function snapshot(): array
     {
-        $this->load(['items.customer', 'items.attachments']);
-        $out = ['Tanggal' => $this->form_date->format('d/m/Y'), 'Shift' => $this->shift] + $this->substituteSnapshot();
+        $this->load(['items.customer', 'items.attachments', 'machine']);
+        $out = ['Tanggal' => $this->form_date->format('d/m/Y'), 'Shift' => $this->shift, 'Mesin' => $this->machine?->code] + $this->substituteSnapshot();
         foreach ($this->items as $it) {
             $p = 'Baris #'.$it->seq.' ';
             $out += [

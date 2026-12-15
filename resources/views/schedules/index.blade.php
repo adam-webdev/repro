@@ -58,7 +58,7 @@
                     <x-icon name="file-spreadsheet" :size="24" :stroke="1.5" style="color:var(--muted)" />
                     <span class="min-w-0">
                         <span class="block text-[14px] font-medium truncate" x-text="name || 'Pilih file schedule (.xlsm / .xlsx)'"></span>
-                        <span class="block text-[12px]" style="color:var(--muted)">Yang dibaca: TANGGAL, CUSTOMER, WORK CENTER, NO PRO, KODE MATERIAL, PS, SPEC, D, T, L, Start, Finish, STD PC/JAM, Bahan LT, PLANNING. Kolom aktual (TOTAL STD s.d. DT) diabaikan; area &amp; proses mengikuti master mesin.</span>
+                        <span class="block text-[12px]" style="color:var(--muted)">Yang dibaca kolom B–U: TANGGAL, CUSTOMER, WORK CENTER, NO PRO, KODE MATERIAL, PS, SPEC, D, T, L, PLANNING PCS, PLANNING KG, Bahan LT, SET UP, JAM KERJA, REMARKS, TOTAL JAM, PCS / JAM. Kolom aktual (TOTAL STD s.d. DT) diabaikan; area &amp; proses mengikuti master mesin.</span>
                     </span>
                     <input type="file" name="file" accept=".xlsx,.xlsm" class="hidden" @change="name = $event.target.files[0]?.name || ''">
                 </label>
@@ -166,15 +166,15 @@
             <table class="tbl tbl-compact">
                 <thead><tr>
                     <th>Area</th><th>Customer</th><th>Proses</th><th>Mesin</th><th>No. PRO</th><th>Kode material</th><th>PS</th><th>Spec</th>
-                    <th class="num">D</th><th class="num">T</th><th class="num">L</th><th>Start</th><th>Finish</th><th class="num">STD pc/jam</th><th>Bahan LT</th>
-                    <th class="num">Planning</th>
+                    <th class="num">D</th><th class="num">T</th><th class="num">L</th>
+                    <th class="num">Planning pcs</th><th class="num">Planning kg</th><th>Bahan LT</th><th class="num">Set up</th><th class="num">Jam kerja</th><th>Remarks</th><th class="num">Total jam</th><th class="num">Pcs / jam</th>
                     <th class="num" title="Hasil OK PRO ini di mesin & tanggal ini (semua shift): dari laporan produksi hasil import admin; shift yang belum diimport sementara dari Form Rekapan karu">Aktual OK</th>
                     <th title="Open = belum dikerjakan · Proses = sudah ada hasil OK (import / Form Rekapan) · Selesai / Cancel = ditutup supervisor">Status PRO</th>
                     @if ($canEdit)<th></th>@endif
                 </tr></thead>
                 <tbody>
                     @forelse ($schedules->groupBy(fn ($s) => $s->schedule_date->toDateString()) as $date => $rows)
-                        <tr><td colspan="{{ $canEdit ? 19 : 18 }}" class="!py-2 font-semibold" style="background:var(--surface-2)">
+                        <tr><td colspan="{{ $canEdit ? 22 : 21 }}" class="!py-2 font-semibold" style="background:var(--surface-2)">
                             {{ \Carbon\Carbon::parse($date)->translatedFormat('l, d M Y') }}
                             <span class="font-normal text-[12px] ml-2" style="color:var(--muted)">{{ $rows->count() }} baris{{ $schedules->hasPages() ? ' di halaman ini' : '' }} · planning {{ $num($rows->sum('planned_qty')) }} pcs</span>
                         </td></tr>
@@ -192,11 +192,14 @@
                                 <td class="num whitespace-nowrap">{{ $s->diameter_mm === null ? '–' : str_replace('.', ',', $s->diameter_mm) }}</td>
                                 <td class="num">{{ $dec($s->thickness_mm) }}</td>
                                 <td class="num">{{ $dec($s->length_mm) }}</td>
-                                <td class="tabular-nums">{{ $s->start_at?->format('d/m H:i') ?? '–' }}</td>
-                                <td class="tabular-nums">{{ $s->finish_at?->format('d/m H:i') ?? '–' }}</td>
-                                <td class="num">{{ $num($s->std_per_hour) }}</td>
-                                <td>{{ $s->material_lt ?? '–' }}</td>
                                 <td class="num font-medium">{{ $num($s->planned_qty) }}</td>
+                                <td class="num">{{ $dec($s->planned_kg) }}</td>
+                                <td>{{ $s->material_lt ?? '–' }}</td>
+                                <td class="num">{{ $dec($s->setup_time) }}</td>
+                                <td class="num">{{ $dec($s->work_time) }}</td>
+                                <td class="max-w-[200px] truncate" title="{{ $s->remarks }}">{{ $s->remarks ?? '–' }}</td>
+                                <td class="num">{{ $dec($s->total_hours) }}</td>
+                                <td class="num">{{ $num($s->std_per_hour) }}</td>
                                 <td class="num">{{ $p['actual_ok'] ? $num($p['actual_ok']) : '–' }}</td>
                                 <td>
                                     @php
@@ -239,7 +242,7 @@
                             </tr>
                         @endforeach
                     @empty
-                        <tr><td colspan="{{ $canEdit ? 19 : 18 }}" class="text-center !py-10" style="color:var(--muted)">Belum ada schedule untuk filter ini.</td></tr>
+                        <tr><td colspan="{{ $canEdit ? 22 : 21 }}" class="text-center !py-10" style="color:var(--muted)">Belum ada schedule untuk filter ini.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -263,7 +266,7 @@
                         <div class="card-sub">Perubahan langsung terlihat di daftar & pencarian PRO form karu. Form karu yang sudah tersimpan tidak ikut berubah.</div>
                         <div class="text-[12.5px] mt-1.5 rounded-lg px-2.5 py-1.5" x-show="row.past" x-cloak style="background:color-mix(in srgb, var(--st-warn) 14%, transparent)">
                             <b>Tanggal sudah lewat:</b> tanggal &amp; kolom yang sudah terisi tidak bisa diubah. Hanya kolom yang masih kosong yang bisa dilengkapi.</div>
-                        <div class="text-[12.5px] mt-1.5"><b>Kolom bertanda <span style="color:var(--bad)">*</span> wajib diisi</b> (Tanggal: hari ini s/d {{ \App\Services\ScheduleService::MAX_DAYS_AHEAD }} hari ke depan, tidak bisa backdate). Mesin &amp; No. PRO boleh dikosongkan dulu bila belum ada dari PPIC, lalu dilengkapi lewat Edit; barisnya tetap bisa dicari lewat customer / kode material. Isi <b>Customer, ukuran D/T/L, Start &amp; Planning</b> supaya form karu langsung terisi otomatis saat PRO ini dipilih.</div></div>
+                        <div class="text-[12.5px] mt-1.5"><b>Kolom bertanda <span style="color:var(--bad)">*</span> wajib diisi</b> (Tanggal: hari ini s/d {{ \App\Services\ScheduleService::MAX_DAYS_AHEAD }} hari ke depan, tidak bisa backdate). Mesin &amp; No. PRO boleh dikosongkan dulu bila belum ada dari PPIC, lalu dilengkapi lewat Edit; barisnya tetap bisa dicari lewat customer / kode material. Isi <b>Customer, ukuran D/T/L, Planning pcs &amp; Pcs / jam</b> supaya form karu langsung terisi otomatis saat PRO ini dipilih.</div></div>
                     <button type="button" class="icon-btn" @click="show = false" aria-label="Tutup"><x-icon name="x" :size="17" /></button>
                 </div>
                 <div class="card-pad grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -288,11 +291,14 @@
                     <label class="block"><span class="label">D (mm)</span><input name="diameter_mm" maxlength="20" placeholder="mis. 22,2 atau 32/32" x-model="row.diameter_mm" :readonly="locked('diameter_mm')" class="input w-full"></label>
                     <label class="block"><span class="label">T (mm)</span><input type="number" step="0.01" min="0" name="thickness_mm" x-model="row.thickness_mm" :readonly="locked('thickness_mm')" class="input w-full"></label>
                     <label class="block"><span class="label">L (mm)</span><input type="number" step="0.01" min="0" name="length_mm" x-model="row.length_mm" :readonly="locked('length_mm')" class="input w-full"></label>
-                    <label class="block"><span class="label">Start</span><input type="datetime-local" name="start_at" x-model="row.start_at" :readonly="locked('start_at')" class="input w-full"></label>
-                    <label class="block"><span class="label">Finish</span><input type="datetime-local" name="finish_at" x-model="row.finish_at" :readonly="locked('finish_at')" class="input w-full"></label>
-                    <label class="block"><span class="label">STD pc/jam</span><input type="number" min="0" name="std_per_hour" x-model="row.std_per_hour" :readonly="locked('std_per_hour')" class="input w-full"></label>
+                    <label class="block"><span class="label">Planning pcs</span><input type="number" min="0" name="planned_qty" x-model="row.planned_qty" :readonly="locked('planned_qty')" class="input w-full"></label>
+                    <label class="block"><span class="label">Planning kg</span><input type="number" step="0.01" min="0" name="planned_kg" x-model="row.planned_kg" :readonly="locked('planned_kg')" class="input w-full"></label>
                     <label class="block"><span class="label">Bahan LT</span><input name="material_lt" x-model="row.material_lt" :readonly="locked('material_lt')" maxlength="60" class="input w-full"></label>
-                    <label class="block"><span class="label">Planning (pcs)</span><input type="number" min="0" name="planned_qty" x-model="row.planned_qty" :readonly="locked('planned_qty')" class="input w-full"></label>
+                    <label class="block"><span class="label">Set up</span><input type="number" step="0.01" min="0" name="setup_time" x-model="row.setup_time" :readonly="locked('setup_time')" class="input w-full"></label>
+                    <label class="block"><span class="label">Jam kerja</span><input type="number" step="0.01" min="0" name="work_time" x-model="row.work_time" :readonly="locked('work_time')" class="input w-full"></label>
+                    <label class="block"><span class="label">Total jam</span><input type="number" step="0.01" min="0" name="total_hours" x-model="row.total_hours" :readonly="locked('total_hours')" class="input w-full"></label>
+                    <label class="block"><span class="label">Pcs / jam</span><input type="number" min="0" name="std_per_hour" x-model="row.std_per_hour" :readonly="locked('std_per_hour')" class="input w-full"></label>
+                    <label class="block col-span-2 sm:col-span-3"><span class="label">Remarks</span><input name="remarks" x-model="row.remarks" :readonly="locked('remarks')" maxlength="191" class="input w-full"></label>
                 </div>
                 <div class="card-pad pt-0 flex justify-end gap-2">
                     <button type="button" class="btn" @click="show = false">Batal</button>

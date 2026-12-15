@@ -70,6 +70,32 @@ class EvidenceStorageTest extends TestCase
         Storage::disk('local')->assertMissing('evidence/2026/11/a.jpg');
     }
 
+    public function test_prune_command_deletes_only_old_photos_not_attached_to_any_form(): void
+    {
+        Storage::fake('local');
+        Storage::fake('r2');
+        config(['filesystems.evidence_disk' => 'r2']);
+        $admin = $this->user();
+        $photo = function (string $path, int $hoursAgo, ?int $attachedTo = null) use ($admin): Attachment {
+            Storage::disk('r2')->put($path, 'foto');
+            $attachment = Attachment::create(['user_id' => $admin->id, 'path' => $path, 'attachable_type' => $attachedTo ? 'repair_report' : null, 'attachable_id' => $attachedTo]);
+            $attachment->forceFill(['created_at' => now()->subHours($hoursAgo)])->save();
+
+            return $attachment;
+        };
+        $orphan = $photo('evidence/2026/12/yatim.jpg', 25);
+        $fresh = $photo('evidence/2026/12/baru.jpg', 2);
+        $attached = $photo('evidence/2026/12/dipakai.jpg', 72, 1);
+
+        $this->artisan('evidence:prune')->expectsOutput('1 foto yatim dihapus.')->assertSuccessful();
+
+        $this->assertModelMissing($orphan);
+        Storage::disk('r2')->assertMissing('evidence/2026/12/yatim.jpg');
+        $this->assertModelExists($fresh);
+        $this->assertModelExists($attached);
+        Storage::disk('r2')->assertExists(['evidence/2026/12/baru.jpg', 'evidence/2026/12/dipakai.jpg']);
+    }
+
     public function test_copy_command_rejects_unknown_or_same_disk(): void
     {
         $this->artisan('evidence:copy', ['disk' => 'local'])->assertFailed();

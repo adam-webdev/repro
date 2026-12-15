@@ -827,6 +827,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
     charts: {},
     reqId: 0,
     full: null, // id grafik yang sedang dibuka layar penuh
+    pro: null, // kartu mesin yang sedang dibuka rincian PRO-nya
 
     init() {
         this.initial = { groups: [], area_id: '', date: cfg.today, shift: '' };
@@ -876,6 +877,9 @@ Alpine.data('monitoringDaily', (cfg) => ({
             if (id !== this.reqId) return;
             this.d = data;
             this.f.date = data.filters.date;
+            // popup rincian PRO yang terbuka ikut data baru (tertutup bila mesinnya tidak ada lagi di filter baru)
+            if (this.pro) this.pro = data.machines.find(m => m.machine_id === this.pro.machine_id && m.pros?.length) || null;
+            if (!this.pro) document.body.style.overflow = this.full ? 'hidden' : '';
             this.$nextTick(() => this.renderAll());
         } finally {
             if (id === this.reqId) this.loading = false;
@@ -920,11 +924,70 @@ Alpine.data('monitoringDaily', (cfg) => ({
 
     renderAll() {
         if (!this.d) return;
+        if (this.pro) this.renderPros();
         this.renderActStd();
         this.renderLoss();
         this.renderProduction();
         this.renderEfficiency();
         this.renderNg();
+    },
+
+    /* Rincian PRO satu mesin: PRO mana yang menyumbang Set Up & Downtime (popup dari tombol di kartu mesin). */
+    openPros(m) {
+        this.pro = m;
+        document.body.style.overflow = 'hidden';
+        this.$nextTick(() => this.renderPros());
+    },
+    closePros() {
+        if (this.charts['ch-md-pros']) { this.charts['ch-md-pros'].destroy(); delete this.charts['ch-md-pros']; }
+        this.pro = null;
+        document.body.style.overflow = this.full ? 'hidden' : '';
+    },
+    proCounts(m) {
+        const pros = m?.pros || [];
+        return { total: pros.length, setup: pros.filter(r => r.setup_minutes > 0).length, dt: pros.filter(r => r.dt_minutes > 0).length };
+    },
+    /* Nama karu hanya dikirim untuk supervisor / admin (karu tidak melihat nama karu lain) */
+    proHasKaru() { return (this.pro?.pros || []).some(r => r.karus); },
+    proSummaryShort(m) {
+        const c = this.proCounts(m);
+        return `${c.setup} kena SU · ${c.dt} kena DT`;
+    },
+    proKpis() {
+        const m = this.pro, c = this.proCounts(m), t = boardTheme();
+        return [
+            { label: 'PRO jalan', value: fmt(c.total), sub: fmt(m.pcs) + ' pcs' },
+            { label: 'PRO kena Set Up', value: fmt(c.setup), sub: fmt(m.setup_minutes) + ' mnt total', color: t.gold },
+            { label: 'PRO kena Downtime', value: fmt(c.dt), sub: fmt(m.downtime_minutes) + ' mnt total', color: t.bad },
+            { label: 'Set Up + DT', value: fmt(m.setup_minutes + m.downtime_minutes) + ' mnt', sub: fmt(m.loss_pct, 0) + '% dari jam kerja' },
+        ];
+    },
+    /* Bar horizontal bertumpuk per PRO: menit Set Up (+ Bongkar) & Downtime, urut dari penyumbang terbesar */
+    renderPros() {
+        const t = boardTheme(), rows = (this.pro?.pros || []).filter(r => r.setup_minutes + r.dt_minutes > 0);
+        if (!rows.length) return this.empty('ch-md-pros', 'Tidak ada Set Up / Downtime di PRO mesin ini', 120);
+        const label = (r) => r.order_no || '(tanpa PRO)';
+        this.draw('ch-md-pros', base(t, {
+            chart: { type: 'bar', height: Math.max(160, rows.length * 34 + 70), stacked: true, toolbar: { show: false } },
+            series: [{ name: 'Set Up + Bongkar', data: rows.map(r => r.setup_minutes) }, { name: 'Downtime', data: rows.map(r => r.dt_minutes) }],
+            colors: [t.gold, t.bad],
+            plotOptions: { bar: { horizontal: true, barHeight: '62%', borderRadius: 3, borderRadiusApplication: 'end', borderRadiusWhenStacked: 'last' } },
+            dataLabels: { enabled: true, formatter: v => v ? fmt(v) : '', style: { fontSize: '10.5px', fontWeight: 700, colors: ['#fff'] } },
+            xaxis: { categories: rows.map(label), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                title: { text: 'menit', style: { fontSize: '10.5px', color: t.ink2, fontWeight: 500 } }, labels: { formatter: v => fmt(v), style: { fontSize: '10px' } } },
+            yaxis: { labels: { style: { fontSize: '11px' }, maxWidth: 140 } },
+            grid: { borderColor: t.grid, padding: { left: 4, right: 12, top: 0 } },
+            legend: { position: 'top', horizontalAlign: 'right', fontSize: '11px', labels: { colors: t.ink2 }, markers: { size: 4 } },
+            tooltip: { theme: t.mode, shared: true, intersect: false, custom: ({ dataPointIndex: i }) => {
+                const r = rows[i];
+                const reasons = r.reasons.slice(0, 5).map(x => `${x.kind === 'dt' ? 'DT' : 'SU'} ${esc(x.name)}: ${fmt(x.minutes)} mnt (${x.freq}×)`).join('<br>');
+                return `<div class="px-3 py-2 text-[12px] max-w-[300px]"><div class="font-semibold mb-0.5">PRO ${esc(label(r))}</div>`
+                    + (r.customer ? `${esc(r.customer)}<br>` : '')
+                    + (r.karus ? r.karus.map(k => `S${k.shift} · ${esc(k.name)}`).join('<br>') + '<br>' : `Shift ${r.shifts.join(', ')} · `)
+                    + `${fmt(r.pcs)} pcs<br>Set Up ${fmt(r.setup_minutes)} mnt · Downtime ${fmt(r.dt_minutes)} mnt (${fmt(r.loss_pct, 0)}% jam kerja)`
+                    + (reasons ? `<div class="mt-1 pt-1" style="border-top:1px solid rgba(127,127,127,.3)">${reasons}</div>` : '') + '</div>';
+            } },
+        }));
     },
 
     /* 3. ACTUAL / STANDART per mesin = (Act output ÷ Std output) × Cutting time % */
@@ -1120,7 +1183,7 @@ Alpine.data('scheduleEditor', (cfg) => ({
     },
     blank() {
         return { id: null, past: false, filled: [], schedule_date: cfg.defaultDate, machine_id: '', order_no: '', customer: '', material_code: '', ps: '', spec: '',
-            diameter_mm: '', thickness_mm: '', length_mm: '', start_at: '', finish_at: '', std_per_hour: '', material_lt: '', planned_qty: '' };
+            diameter_mm: '', thickness_mm: '', length_mm: '', std_per_hour: '', material_lt: '', planned_qty: '', planned_kg: '', setup_time: '', work_time: '', remarks: '', total_hours: '' };
     },
     /* Gagal simpan (validasi server) → form dibuka lagi dengan isian terakhir */
     init() {
@@ -1365,6 +1428,23 @@ function karuFormBase(cfg) {
         visualTone(label) { return String(label || '').trim().toUpperCase() === 'OK' ? 'tick-ok' : 'tick-ng'; },
         /* Area awal form baru = area tugas karu (tetap bisa diganti; semua karu bisa input di semua area & mesin) */
         defaultArea() { return cfg.karu?.defaultAreaId ? String(cfg.karu.defaultAreaId) : ''; },
+        /* Mesin Packing / Repair: dari form yang diedit; form baru langsung terpilih bila mesinnya hanya satu */
+        defaultProcessMachine(saved) {
+            if (saved) return String(saved);
+            const list = cfg.processMachines || [];
+            return list.length === 1 ? String(list[0].id) : '';
+        },
+        /* Form dari kartu area / form lama ber-area: area tetap (tidak bisa diganti, juga dari draf yang dipulihkan) */
+        lockFixedArea() { if (cfg.fixedAreaId) this.f.area_id = String(cfg.fixedAreaId); },
+        /*
+         * Mesin boleh dipilih di area form: mesin area itu, atau mesin yang sudah tersimpan di form lama (data sebelum aturan area).
+         * Tanpa area ("Semua area") semua mesin boleh.
+         */
+        machineInArea(m) {
+            if (!this.f.area_id || String(m.area_id) === String(this.f.area_id)) return true;
+            const rows = cfg.payload?.items || cfg.payload?.checks || [];
+            return rows.some(r => String(r.machine_id) === String(m.id));
+        },
 
         /* key: daftar foto di baris itu (photos = evidence umum, pipe_photos = foto visual pipa) */
         /* Tombol kamera: pakai kamera di dalam halaman; bila tidak tersedia, buka kamera bawaan HP lewat input file. */
@@ -1495,6 +1575,7 @@ Alpine.data('productionForm', (cfg) => ({
             items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, open: false, auto_time: false })),
         });
         this.f.items = this.f.items.map(it => ({ ...this.newItem(), ...it }));
+        this.lockFixedArea();
         this.refreshDraftTimes(this.f.items, 'planned_start');
         if (!this.f.items.length) this.addItem();
         this.watchDraft();
@@ -1518,7 +1599,9 @@ Alpine.data('productionForm', (cfg) => ({
      */
     applySchedule(it, r) {
         it.order_no = r.order_no || ''; // schedule tanpa No. PRO: isian lain terisi, PRO diketik manual
-        if (r.machine_id) { it.machine_id = r.machine_id; it.machine_type = this.machineFormType(r.machine_id) || it.machine_type; }
+        // mesin dari schedule hanya dipakai bila mesin itu ada di area form; selain itu karu memilih mesin sendiri
+        const scheduled = r.machine_id && this.cfg.machines.find(m => String(m.id) === String(r.machine_id));
+        if (scheduled && this.machineInArea(scheduled)) { it.machine_id = r.machine_id; it.machine_type = this.machineFormType(r.machine_id) || it.machine_type; }
         if (r.dimension) it.dimension = r.dimension;
         if (r.start) { it.planned_start = r.start; it.auto_time = false; }
         // qty planning = sisa planning PRO bila shift / hari sebelumnya sudah menghasilkan (mis. 2.000 − 200 = 1.800)
@@ -1527,12 +1610,27 @@ Alpine.data('productionForm', (cfg) => ({
         if (r.std_per_hour) it.std_output = r.std_per_hour;
         it.schedule = { date: r.date, customer: r.customer, pro_ok: r.pro_ok, pro_plan: r.pro_plan, remaining: r.remaining, last: r.last };
     },
-    /* Semua mesin (tidak dibatasi area), cukup disaring per jenis mesin */
+    /* Mesin di area form (lihat machineInArea), disaring per jenis mesin */
     machinesFor(it) {
-        return this.cfg.machines.filter(m => !it.machine_type || m.type === it.machine_type);
+        return this.cfg.machines.filter(m => (!it.machine_type || m.type === it.machine_type) && this.machineInArea(m));
     },
     hasReject(it) { return Number(it.second_grade_qty) > 0; },
     hasNc(it) { return Number(it.nc_qty) > 0; },
+    /* Act output (pcs/jam) = (Hasil OK + Reject + NC) ÷ cutting time × 60; reject / NC kosong = 0. null bila belum bisa dihitung. Sama dengan KaruFormService::actOutput */
+    actOutput(it) {
+        const cutting = Math.trunc(Number(it.cutting_minutes) || 0);
+        if (cutting <= 0 || it.ok_qty === '' || it.ok_qty === null || it.ok_qty === undefined) return null;
+        const pieces = ['ok_qty', 'second_grade_qty', 'nc_qty'].reduce((a, k) => a + (Math.trunc(Number(it[k])) || 0), 0);
+        return Math.round(pieces / cutting * 60 * 100) / 100;
+    },
+    actOutputText(it) {
+        const v = this.actOutput(it);
+        return v === null ? '' : v.toLocaleString('id-ID', { maximumFractionDigits: 2 });
+    },
+    actOutputHint(it) {
+        const n = (k) => Math.trunc(Number(it[k])) || 0;
+        return `(${fmt(n('ok_qty'))} + ${fmt(n('second_grade_qty'))} + ${fmt(n('nc_qty'))}) ÷ ${fmt(n('cutting_minutes'))} mnt × 60`;
+    },
     /*
      * Selisih waktu kerja − cutting time = jatah menit untuk Set Up + Bongkar + Downtime.
      * null bila waktu kerja / cutting time belum diisi.
@@ -1630,7 +1728,7 @@ Alpine.data('productionForm', (cfg) => ({
                 machine_type: it.machine_type || 'umum', machine_id: this.clean(it.machine_id), order_no: this.clean(it.order_no), dimension: this.clean(it.dimension),
                 planned_start: this.clean(it.planned_start), planned_qty: this.clean(it.planned_qty),
                 working_minutes: this.clean(it.working_minutes), cutting_minutes: this.clean(it.cutting_minutes),
-                std_output: this.clean(it.std_output), act_output: this.clean(it.act_output), ok_qty: this.clean(it.ok_qty),
+                std_output: this.clean(it.std_output), ok_qty: this.clean(it.ok_qty),
                 second_grade_qty: this.clean(it.second_grade_qty), reject_reason: this.hasReject(it) ? this.clean((it.reject_reason || '').trim()) : null,
                 nc_qty: this.clean(it.nc_qty), nc_reason: this.hasNc(it) ? this.clean((it.nc_reason || '').trim()) : null,
                 note: this.clean((it.note || '').trim()),
@@ -1656,6 +1754,7 @@ Alpine.data('evaluationForm', (cfg) => ({
             checks: (p?.checks || []).map(c => ({ ...this.newCheck(), ...c, auto_time: false })),
         });
         this.f.checks = this.f.checks.map(c => this.upgradeCheck({ ...this.newCheck(), ...c }));
+        this.lockFixedArea();
         this.refreshDraftTimes(this.f.checks, 'check_time');
         if (!this.f.checks.length) this.addCheck();
         this.watchDraft();
@@ -1673,7 +1772,7 @@ Alpine.data('evaluationForm', (cfg) => ({
      * judge appearance 11–15 (opsional). Bentuknya sama dengan yang disimpan server.
      */
     blankSheet() {
-        const cs = this.cfg.csMtm || { rows: [], appearance: [], samples: 5 };
+        const cs = this.cfg.csMtm || { rows: [], appearance: [], samples: 1 };
         return {
             dimension: Object.fromEntries(cs.rows.map(r => [r.key, { values: Array(cs.samples).fill(''), judge: '' }])),
             appearance: Object.fromEntries(cs.appearance.map(a => [a.no, ''])),
@@ -1755,7 +1854,7 @@ Alpine.data('evaluationForm', (cfg) => ({
     },
     removeCheck(i) { if (confirm('Hapus baris pengecekan #' + (i + 1) + '?')) this.f.checks.splice(i, 1); },
     /* Area dipilih → hanya mesin di area itu; "Semua area" → semua mesin */
-    machinesFor() { return this.f.area_id ? this.cfg.machines.filter(m => String(m.area_id) === String(this.f.area_id)) : this.cfg.machines; },
+    machinesFor() { return this.cfg.machines.filter(m => this.machineInArea(m)); },
     /* Area terkunci begitu ada baris yang sudah memilih mesin (mesin harus dari area itu) */
     areaLocked() { return !!this.f.area_id && this.f.checks.some(c => c.machine_id); },
     /* Mesin dipilih saat area masih "Semua area" → area otomatis mengikuti area mesin tsb. (dipanggil x-effect) */
@@ -1799,7 +1898,7 @@ Alpine.data('evaluationForm', (cfg) => ({
                 // CS MTM: kelima hasil ukur item 1–10 wajib angka desimal (boleh 0), judge wajib OK / NG
                 (this.cfg.csMtm?.rows || []).forEach(r => {
                     const row = c.check_sheet.dimension[r.key], label = [r.no, r.item, r.point].filter(Boolean).join(' ');
-                    row.values.forEach((v, n) => put(k(`check_sheet.dimension.${r.key}.values.${n}`), this.decimalError(v, `${label} no. ${n + 1}`, { positive: false })));
+                    row.values.forEach((v, n) => put(k(`check_sheet.dimension.${r.key}.values.${n}`), this.decimalError(v, row.values.length > 1 ? `${label} no. ${n + 1}` : label, { positive: false })));
                     if (!row.judge) put(k(`check_sheet.dimension.${r.key}.judge`), `Judge ${label} wajib dipilih OK / NG.`);
                 });
             } else {
@@ -2051,6 +2150,7 @@ Alpine.data('repairReportForm', (cfg) => ({
             form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
             shift: p?.shift ? String(p.shift) : '', // string: cocok dengan value <option> dropdown shift
             substitute_for_id: p?.substitute_for_id || '',
+            machine_id: this.defaultProcessMachine(p?.machine_id),
             operator_name: p?.operator_name || '',
             photos: p?.photos || [],
             ncrs: (p?.ncrs || []).map(n => ({ ...this.newNcr(), ...n })),
@@ -2066,6 +2166,7 @@ Alpine.data('repairReportForm', (cfg) => ({
         if (!Array.isArray(this.f.ncrs)) this.f.ncrs = [];
         if (!this.f.ncrs.length) this.f.ncrs.push({ ...this.newNcr(), ncr_no: this.f.ncr_no || '', start_time: this.f.start_time || '', end_time: this.f.end_time || '', description: this.f.description || '' });
         ['ncr_no', 'start_time', 'end_time', 'description', 'report_photos'].forEach(k => delete this.f[k]);
+        this.f.machine_id ||= this.defaultProcessMachine(p?.machine_id); // draf lama belum punya mesin
         this.watchDraft();
     },
     newNcr() { return { ncr_no: '', start_time: '', end_time: '', description: '' }; },
@@ -2108,6 +2209,7 @@ Alpine.data('repairReportForm', (cfg) => ({
         const blank = (v) => String(v ?? '').trim() === '';
         const whole = (v) => /^\d+$/.test(String(v ?? '').trim());
         if (!f.shift) put('shift', 'Pilih shift.');
+        if (!f.machine_id) put('machine_id', 'Pilih mesin.');
         if (blank(f.operator_name)) put('operator_name', 'Nama operator wajib diisi.');
         f.ncrs.forEach((n, k) => {
             if (blank(n.start_time)) put(`ncrs.${k}.start_time`, 'Jam mulai wajib diisi.');
@@ -2138,7 +2240,7 @@ Alpine.data('repairReportForm', (cfg) => ({
         const f = this.f;
         this.submit({
             form_date: f.form_date, shift: f.shift ? Number(f.shift) : null,
-            substitute_for_id: this.clean(f.substitute_for_id), operator_name: n(f.operator_name),
+            substitute_for_id: this.clean(f.substitute_for_id), operator_name: n(f.operator_name), machine_id: this.clean(f.machine_id),
             attachments: (f.photos || []).filter(p => p.id).map(p => p.id),
             ncrs: f.ncrs.map(x => ({ ncr_no: n(x.ncr_no), start_time: n(x.start_time), end_time: n(x.end_time), description: n(x.description) })),
             job_type: [...f.job_type], job_type_other: f.job_type.includes('lain') ? n(f.job_type_other) : null,
@@ -2152,6 +2254,34 @@ Alpine.data('repairReportForm', (cfg) => ({
     },
 }));
 
+/*
+ * Gambar SVG susunan pipa 1 shaft (form & detail Verifikasi Packing): row 1 di atas, row ganjil kuning & row genap biru.
+ * Column ganjil ≠ genap digambar rapat selang-seling (row yang lebih sedikit bergeser setengah pipa). Pipa diisi berurutan
+ * dari row 1 sebanyak filled; sisanya lingkaran kosong.
+ */
+const PIPE_ODD = '#eab308', PIPE_EVEN = '#2563eb';
+function pipeSvg(rows, odd, even, filled, d = 16) {
+    const widest = Math.max(odd, even);
+    if (!rows || !widest) return '';
+    if (rows * widest > 4000) return '<div class="text-[12.5px]" style="color:var(--muted)">Susunan terlalu besar untuk digambar (lebih dari 4.000 pipa per shaft).</div>';
+    const r = d * 0.44, tight = odd !== even, dy = tight ? d * 0.87 : d, pad = 2, labelW = 24;
+    const width = labelW + widest * d + pad * 2, height = (rows - 1) * dy + d + pad * 2;
+    let out = '', n = 0;
+    for (let row = 1; row <= rows; row++) {
+        const isOdd = row % 2 === 1, count = isOdd ? odd : even;
+        const x0 = labelW + pad + (widest - count) * d / 2 + d / 2, y = pad + (row - 1) * dy + d / 2;
+        if (row === 1 || row % 5 === 0 || row === rows) out += `<text x="${labelW - 4}" y="${y + 3.5}" text-anchor="end" font-size="10" fill="currentColor" opacity=".55">${row}</text>`;
+        for (let c = 0; c < count; c++) {
+            const x = x0 + c * d;
+            out += ++n <= filled
+                ? `<circle cx="${x}" cy="${y}" r="${r}" fill="${isOdd ? PIPE_ODD : PIPE_EVEN}"/>`
+                : `<circle cx="${x}" cy="${y}" r="${r - 0.75}" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5"/>`;
+        }
+    }
+    return `<svg viewBox="0 0 ${width} ${height}" width="${width}" style="max-width:100%;height:auto;display:block" role="img" aria-label="Susunan pipa ${rows} row, ${filled} pcs">${out}</svg>`;
+}
+window.pipeSvg = pipeSvg;
+
 /* Form Verifikasi Quantity Hasil Packing (PRD/PP/27): satu baris = satu box. Qty = shaft A–E + unset + pinggir. */
 Alpine.data('packingVerificationForm', (cfg) => ({
     ...karuFormBase(cfg),
@@ -2162,11 +2292,13 @@ Alpine.data('packingVerificationForm', (cfg) => ({
         this.f = this.withDraft({
             form_date: p?.form_date || cfg.defaults?.form_date || guessFormDate(cfg.today),
             shift: p?.shift ? String(p.shift) : '',
+            machine_id: this.defaultProcessMachine(p?.machine_id),
             substitute_for_id: p?.substitute_for_id || '',
             items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, shaft_count: 0 })),
         });
-        this.f.items = (this.f.items || []).map(it => ({ ...this.newItem(), ...it, photos: it.photos || [] }));
-        if (!this.f.items.length) this.f.items.push(this.newItem());
+        this.f.items = (this.f.items || []).map(it => this.syncPattern({ ...this.newItem(), ...it, photos: it.photos || [] }));
+        if (!this.f.items.length) this.f.items.push(this.syncPattern(this.newItem()));
+        this.f.machine_id ||= this.defaultProcessMachine(p?.machine_id); // draf lama belum punya mesin
         this.watchDraft();
     },
     /* Box baru membawa customer, PRO, ukuran, susunan, operator & checker dari box sebelumnya (biasanya produk yang sama). */
@@ -2176,13 +2308,14 @@ Alpine.data('packingVerificationForm', (cfg) => ({
             customer: keep('customer'), order_no: keep('order_no'), material_code: keep('material_code'),
             dia: keep('dia'), thickness_mm: keep('thickness_mm'), length_mm: keep('length_mm'),
             rows: keep('rows'), columns: keep('columns'), shaft_count: 0,
+            pattern: prev?.pattern || '', col_odd: keep('col_odd'), col_even: keep('col_even'), view_shaft: 0,
             shaft_a: '', shaft_b: '', shaft_c: '', shaft_d: '', shaft_e: '', unset_qty: '', edge_qty: '',
             box_no: '', operator: keep('operator'), checker: keep('checker'), photos: [],
         };
     },
     addItem() {
         if (this.f.items.length >= this.cfg.maxItems) return;
-        this.f.items.push(this.newItem(this.f.items[this.f.items.length - 1]));
+        this.f.items.push(this.syncPattern(this.newItem(this.f.items[this.f.items.length - 1])));
         const n = this.f.items.length - 1;
         this.$nextTick(() => document.getElementById('item-' + n)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
     },
@@ -2217,6 +2350,52 @@ Alpine.data('packingVerificationForm', (cfg) => ({
     },
     /* Row / column diubah setelah memilih jumlah shaft: isi shaft ikut dihitung ulang. */
     refillShafts(it) { if (it.shaft_count) this.fillShafts(it, it.shaft_count); },
+    /*
+     * Pola susunan: "sama" (semua row isi sama, column "24") atau "selang" ganjil-genap (row ganjil 24, row genap 23 → column "24/23").
+     * Yang dikirim ke server tetap kolom columns; pola & column ganjil / genap hanya bantuan isian (diturunkan dari columns saat edit).
+     */
+    syncPattern(it) {
+        if (!it.pattern) {
+            const [odd = '', even = ''] = String(it.columns ?? '').split('/');
+            it.pattern = even !== '' ? 'selang' : 'sama';
+            it.col_odd = odd;
+            it.col_even = even;
+        }
+        return it;
+    },
+    setPattern(it, pattern) {
+        it.pattern = pattern;
+        if (pattern === 'selang' && String(it.col_even ?? '') === '' && Number(it.col_odd) > 1) it.col_even = String(Number(it.col_odd) - 1);
+        this.syncColumns(it);
+    },
+    syncColumns(it) {
+        const odd = String(it.col_odd ?? '').trim(), even = String(it.col_even ?? '').trim();
+        it.columns = it.pattern === 'selang' ? (odd === '' && even === '' ? '' : `${odd}/${even}`) : odd;
+        this.refillShafts(it);
+    },
+    /* Keterangan isi 1 shaft, mis. "(7 row × 24 + 7 row × 23)" */
+    patternText(it) {
+        const rows = Number(it.rows), cols = this.columnParts(it.columns);
+        if (!cols) return '';
+        if (it.pattern !== 'selang') return `(${rows} row × ${cols[0]})`;
+        return `(${Math.ceil(rows / 2)} row × ${cols[0]} + ${Math.floor(rows / 2)} row × ${cols[1]})`;
+    },
+    viewShaft(it) { return Number.isInteger(it.view_shaft) ? it.view_shaft : 0; },
+    shaftCaption(it) {
+        const idx = this.viewShaft(it), label = 'ABCDE'[idx], per = this.perShaft(it), filled = Math.min(this.num(it[this.shaftKeys[idx]]), per);
+        if (!filled) return `Shaft ${label} belum diisi · gambar = 1 shaft penuh ${this.nfmt(per)} pcs`;
+        return `Shaft ${label}: ${this.nfmt(filled)} dari ${this.nfmt(per)} pcs` + (filled < per ? ` · kosong ${this.nfmt(per - filled)}` : ' · penuh');
+    },
+    /*
+     * Gambar SVG susunan pipa 1 shaft: row 1 di atas, row ganjil kuning & genap hijau. Pola ganjil-genap digambar rapat (row yang
+     * lebih sedikit bergeser setengah pipa). Pipa diisi berurutan dari row 1; sisanya lingkaran kosong. Shaft belum diisi = gambar penuh.
+     */
+    shaftSvg(it) {
+        const cols = this.columnParts(it.columns), per = this.perShaft(it);
+        if (!per) return '';
+        const raw = this.num(it[this.shaftKeys[this.viewShaft(it)]]);
+        return pipeSvg(Number(it.rows), cols[0], cols[1], raw ? Math.min(raw, per) : per);
+    },
     num(v) { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0; },
     qty(it) { return this.shaftKeys.reduce((s, k) => s + this.num(it[k]), 0) + this.num(it.unset_qty) + this.num(it.edge_qty); },
     totalQty() { return this.f.items.reduce((s, it) => s + this.qty(it), 0); },
@@ -2228,6 +2407,7 @@ Alpine.data('packingVerificationForm', (cfg) => ({
         const blank = (v) => String(v ?? '').trim() === '';
         const whole = (v) => /^\d+$/.test(String(v ?? '').trim());
         if (!f.shift) put('shift', 'Pilih shift.');
+        if (!f.machine_id) put('machine_id', 'Pilih mesin.');
         if (f.items.length > this.cfg.maxItems) put('items', `Maksimal ${this.cfg.maxItems} box per form.`);
         f.items.forEach((it, i) => {
             const k = (field) => `items.${i}.${field}`;
@@ -2239,7 +2419,9 @@ Alpine.data('packingVerificationForm', (cfg) => ({
             if (blank(it.rows)) put(k('rows'), 'Row wajib diisi.');
             else if (!whole(it.rows) || Number(it.rows) < 1 || Number(it.rows) > this.cfg.maxRows) put(k('rows'), `Row harus angka bulat 1–${this.cfg.maxRows}.`);
             if (blank(it.columns)) put(k('columns'), 'Column wajib diisi.');
-            else if (!this.columnParts(it.columns)) put(k('columns'), `Column harus angka 1–${this.cfg.maxColumns} atau dua angka berselang-seling, mis. 29/28.`);
+            else if (!this.columnParts(it.columns)) put(k('columns'), it.pattern === 'selang'
+                ? `Column ganjil & column genap wajib diisi angka 1–${this.cfg.maxColumns}.`
+                : `Column harus angka 1–${this.cfg.maxColumns}.`);
             const per = this.perShaft(it);
             let gap = false;
             this.shaftKeys.forEach((key, idx) => {
@@ -2271,6 +2453,7 @@ Alpine.data('packingVerificationForm', (cfg) => ({
         const f = this.f;
         this.submit({
             form_date: f.form_date, shift: f.shift ? Number(f.shift) : null, substitute_for_id: this.clean(f.substitute_for_id),
+            machine_id: this.clean(f.machine_id),
             items: f.items.map(it => ({
                 customer: n(it.customer), order_no: n(it.order_no), material_code: n(it.material_code),
                 dia: n(it.dia), thickness_mm: dec(it.thickness_mm), length_mm: dec(it.length_mm),

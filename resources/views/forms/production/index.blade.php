@@ -4,7 +4,8 @@
             <a href="{{ route('forms.production.export', request()->only(['from', 'to', 'shift', 'area_id', 'user_id', 'machine_id', 'dt'])) }}" class="btn"><x-icon name="download" :size="16" /><span class="hidden sm:inline">Export Excel</span></a>
         @endif
         @if ($canCreate)
-            <a href="{{ route('forms.production.create') }}" class="btn btn-primary"><x-icon name="plus" :size="16" /><span class="hidden sm:inline">Isi form</span></a>
+            {{-- isi form selalu lewat kartu area (area & mesinnya terkunci); tanggal baru belum ada di daftar, jadi buka kartu area hari ini --}}
+            <a href="{{ route('forms.production.day', now()->toDateString()) }}" class="btn btn-primary"><x-icon name="map-pin" :size="16" /><span class="hidden sm:inline">Pilih area hari ini</span></a>
         @endif
     </x-slot:actions>
 @php
@@ -19,8 +20,8 @@
         @if ($days->isEmpty())
             <div class="card-pad text-center py-12">
                 <div class="text-[15px] font-semibold">Belum ada form pada periode ini</div>
-                <p class="text-[13px] mt-1" style="color:var(--muted)">Ubah filter tanggal, atau isi form baru.</p>
-                @if ($canCreate)<a href="{{ route('forms.production.create') }}" class="btn btn-primary mt-4"><x-icon name="plus" :size="16" />Isi Form Rekapan</a>@endif
+                <p class="text-[13px] mt-1" style="color:var(--muted)">Ubah filter tanggal, atau pilih kartu area hari ini untuk mengisi form baru.</p>
+                @if ($canCreate)<a href="{{ route('forms.production.day', now()->toDateString()) }}" class="btn btn-primary mt-4"><x-icon name="map-pin" :size="16" />Pilih area hari ini</a>@endif
             </div>
         @else
             <div class="card-pad !py-3 border-b" style="border-color:var(--border)">
@@ -40,7 +41,14 @@
                             </span>
                             <span class="min-w-0 flex-1">
                                 <span class="block text-[14.5px] font-semibold">{{ $date->translatedFormat('l, d F Y') }}</span>
-                                <span class="block text-[12.5px]" style="color:var(--muted)">{{ $day->forms }} form · {{ $day->areas }} area · {{ $day->karus }} karu · DT {{ $n($day->dt) }} mnt</span>
+                                @php
+                                    $parts = array_filter([
+                                        $day->forms ? $day->forms.' form · '.$day->areas.' area · '.$day->karus.' karu · DT '.$n($day->dt).' mnt' : 'Belum ada form rekapan mesin',
+                                        $day->repairs ? $day->repairs.' laporan repair' : null,
+                                        $day->packings ? $day->packings.' verifikasi packing' : null,
+                                    ]);
+                                @endphp
+                                <span class="block text-[12.5px]" style="color:var(--muted)">{{ implode(' · ', $parts) }}</span>
                             </span>
                             <x-icon name="chevron-right" :size="18" style="color:var(--muted)" />
                         </a>

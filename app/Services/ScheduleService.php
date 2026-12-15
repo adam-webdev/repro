@@ -18,6 +18,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use OpenSpout\Common\Exception\OpenSpoutException;
+use OpenSpout\Reader\XLSX\Options;
 use OpenSpout\Reader\XLSX\Reader;
 
 /**
@@ -28,7 +29,14 @@ class ScheduleService
 {
     private const HEADER_SCAN_ROWS = 15;
 
-    /** Kolom template schedule (header dinormalisasi ExcelValue::header). Kolom aktual (TOTAL STD, OK, NC, JK, ...) diabaikan. */
+    /** Berhenti membaca sheet setelah sekian baris kosong berturut-turut (sisa format / rumus di bawah tabel). */
+    private const BLANK_RUN_STOP = 500;
+
+    /**
+     * Kolom template schedule (header dinormalisasi ExcelValue::header), sheet DATA kolom B–U template PPIC terbaru
+     * ("tamplate schedule sesuai pro"): … L, PLANNING PCS, PLANNING KG, Bahan LT, SET UP, JAM KERJA, REMARKS, TOTAL JAM, PCS / JAM.
+     * Nama lama (PLANNING, STD PC/JAM, Start, Finish) tetap dibaca untuk file template lama. Kolom aktual (TOTAL STD, OK, NC, JK, ...) diabaikan.
+     */
     private const COLUMNS = [
         'date' => ['tanggal'],
         'customer' => ['customer'],
@@ -42,9 +50,14 @@ class ScheduleService
         'length_mm' => ['l'],
         'start_at' => ['start'],
         'finish_at' => ['finish'],
-        'std_per_hour' => ['std pc jam'],
+        'std_per_hour' => ['pcs jam', 'pc jam', 'std pc jam'],
         'material_lt' => ['bahan lt'],
-        'planned_qty' => ['planning'],
+        'planned_qty' => ['planning pcs', 'planning'],
+        'planned_kg' => ['planning kg'],
+        'setup_time' => ['set up', 'setup'],
+        'work_time' => ['jam kerja'],
+        'remarks' => ['remarks', 'remark'],
+        'total_hours' => ['total jam'],
     ];
 
     private const REQUIRED = ['date', 'machine', 'order_no'];
@@ -59,12 +72,16 @@ class ScheduleService
     private const NUMBERS = [
         'thickness_mm' => ['T', 1000],
         'length_mm' => ['L', 100000],
-        'std_per_hour' => ['STD PC/JAM', 1000000],
-        'planned_qty' => ['PLANNING', 10000000],
+        'std_per_hour' => ['PCS / JAM', 1000000],
+        'planned_qty' => ['PLANNING PCS', 10000000],
+        'planned_kg' => ['PLANNING KG', 9999999999],
+        'setup_time' => ['SET UP', 99999999],
+        'work_time' => ['JAM KERJA', 99999999],
+        'total_hours' => ['TOTAL JAM', 99999999],
     ];
 
     /** Panjang maksimal teks per kolom (sama dengan input manual). */
-    private const TEXTS = ['material_code' => ['KODE MATERIAL', 60], 'ps' => ['PS', 30], 'spec' => ['SPEC', 60], 'material_lt' => ['BAHAN LT', 60]];
+    private const TEXTS = ['material_code' => ['KODE MATERIAL', 60], 'ps' => ['PS', 30], 'spec' => ['SPEC', 60], 'material_lt' => ['BAHAN LT', 60], 'remarks' => ['REMARKS', 191]];
 
     private const CUSTOMER_MAX = 150;
 
@@ -75,7 +92,8 @@ class ScheduleService
      */
     public function parse(string $path): array
     {
-        $reader = new Reader;
+        // baris kosong ikut dihitung supaya nomor baris di pesan sama dengan nomor baris Excel (template punya baris kosong di atas header)
+        $reader = new Reader(new Options(SHOULD_PRESERVE_EMPTY_ROWS: true));
         $sheet = null;
         try {
             $reader->open($path);
@@ -108,7 +126,8 @@ class ScheduleService
         $map = null;
         $rows = [];
         $n = 0;
-        foreach ($sheet->getRowIterator() as $line => $row) {
+        $blankRun = 0;
+        foreach ($sheet->getRowIterator() as $row) {
             $n++;
             $cells = $row->toArray();
             if ($map === null) {
@@ -123,7 +142,16 @@ class ScheduleService
             foreach ($map as $field => $index) {
                 $values[$field] = $cells[$index] ?? null;
             }
-            $rows[] = [(int) $line, $values];
+            // baris kosong tidak disimpan; template berformat sampai ±1 juta baris, jadi berhenti setelah banyak baris kosong berturut-turut
+            if (collect($values)->every(fn ($v) => $v === null || $v === '')) {
+                if (++$blankRun >= self::BLANK_RUN_STOP) {
+                    break;
+                }
+
+                continue;
+            }
+            $blankRun = 0;
+            $rows[] = [$n, $values];
             if (count($rows) > self::MAX_ROWS + 50) {
                 break;
             }
@@ -278,6 +306,11 @@ class ScheduleService
                 'std_per_hour' => $num['std_per_hour'] !== null ? (int) round($num['std_per_hour']) : null,
                 'material_lt' => $text['material_lt'],
                 'planned_qty' => $num['planned_qty'] !== null ? (int) round($num['planned_qty']) : null,
+                'planned_kg' => $num['planned_kg'] !== null ? round($num['planned_kg'], 2) : null,
+                'setup_time' => $num['setup_time'] !== null ? round($num['setup_time'], 2) : null,
+                'work_time' => $num['work_time'] !== null ? round($num['work_time'], 2) : null,
+                'remarks' => $text['remarks'],
+                'total_hours' => $num['total_hours'] !== null ? round($num['total_hours'], 2) : null,
             ];
         }
         if (count($rows) > self::MAX_ROWS) {

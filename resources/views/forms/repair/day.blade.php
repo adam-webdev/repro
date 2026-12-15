@@ -1,5 +1,7 @@
 <x-layouts.app title="Laporan Repair">
 @php
+    // hapus banyak: hanya laporan repair yang boleh diubah akun ini
+    $editableIds = $reports->filter(fn ($x) => \App\Services\KaruFormService::canEdit(auth()->user(), $x))->map(fn ($x) => (string) $x->id)->values();
     $items = $reports->flatMap->items;
     $n = fn ($v) => number_format((int) $v, 0, ',', '.');
 @endphp
@@ -25,7 +27,18 @@
         </div>
     </div>
 
-    <div class="card overflow-hidden">
+    <div class="card overflow-hidden" x-data="{ selected: [], all: @js($editableIds) }">
+        @if ($editableIds->isNotEmpty())
+            {{-- hapus banyak: muncul setelah ada laporan repair yang diceklis --}}
+            <form id="bulk-delete" method="POST" action="{{ route('forms.repair.destroy-many') }}" x-show="selected.length" x-cloak
+                  class="card-pad !py-2.5 flex flex-wrap items-center gap-2.5 border-b" style="border-color:var(--border); background:var(--surface-2)"
+                  @submit="if (!confirm('Hapus ' + selected.length + ' laporan repair terpilih? Riwayatnya tetap tersimpan.')) $event.preventDefault()">
+                @csrf
+                <span class="text-[13px] font-medium"><span x-text="selected.length"></span> laporan repair dipilih</span>
+                <button type="button" class="btn !h-8 ml-auto" @click="selected = []">Batal</button>
+                <button class="btn btn-danger !h-8"><x-icon name="trash-2" :size="15" />Hapus terpilih</button>
+            </form>
+        @endif
         @if ($reports->isEmpty())
             <div class="card-pad text-center py-12">
                 <div class="text-[15px] font-semibold">Belum ada laporan repair pada tanggal ini</div>
@@ -38,7 +51,7 @@
                 </div>
                 <span class="chip chip-muted lg:hidden"><x-icon name="arrow-left-right" :size="13" />Geser ke samping</span>
             </div>
-            @include('forms.repair._table', ['reports' => $reports, 'withHead' => true])
+            @include('forms.repair._table', ['reports' => $reports, 'withHead' => true, 'selectIds' => $editableIds])
         @endif
     </div>
 </div>

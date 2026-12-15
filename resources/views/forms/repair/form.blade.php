@@ -1,6 +1,7 @@
 @php
     $cfg = [
         'config' => ['customers' => \App\Models\Customer::pickList()],
+        'processMachines' => $machines = \App\Models\Machine::forProcess('repair'),
         'payload' => $payload,
         'today' => now()->toDateString(),
         'action' => $report ? route('forms.repair.update', $report) : route('forms.repair.store'),
@@ -16,7 +17,7 @@
 <div class="karu max-w-5xl mx-auto space-y-4" x-data="repairReportForm(@js($cfg))">
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Laporan Hasil Sortir / Rework / Repair · QCC/QM/29</div>
 
-    @include('forms._header', ['form' => $report, 'areas' => collect(), 'noArea' => true, 'headerExtra' => 'forms.repair._job'])
+    @include('forms._header', ['form' => $report, 'areas' => collect(), 'noArea' => true, 'processMachines' => $machines, 'processMachineLabel' => config('production.process_machines.repair.label'), 'headerExtra' => 'forms.repair._job'])
 
     {{-- No. NCR: bisa lebih dari satu per laporan, masing-masing dengan waktu kerja & uraian pekerjaan --}}
     <div class="card card-pad space-y-3">

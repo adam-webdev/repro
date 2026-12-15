@@ -12,3 +12,6 @@ Artisan::command('inspire', function () {
 Schedule::command('db:backup')
     ->cron('0 */'.min(24, max(1, (int) config('production.backup.every_hours'))).' * * *')
     ->withoutOverlapping(120);
+
+// Foto bukti yang diunggah tapi formnya tidak jadi disimpan dihapus tiap hari jam 02:00 WIB.
+Schedule::command('evidence:prune')->dailyAt('02:00')->withoutOverlapping(60);

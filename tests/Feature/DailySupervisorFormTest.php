@@ -250,6 +250,41 @@ class DailySupervisorFormTest extends TestCase
         $this->assertSame(Attachment::VISUAL_PIPE, Attachment::findOrFail($newPipe)->purpose);
     }
 
+    public function test_deleting_a_check_or_the_form_deletes_its_photos_from_r2(): void
+    {
+        Storage::fake('local');
+        Storage::fake('r2');
+        config(['filesystems.evidence_disk' => 'r2']);
+        $karu = $this->karu('Karu Satu');
+        $this->actingAs($karu);
+        $upload = function () use ($karu): int {
+            $path = 'evidence/'.uniqid().'.jpg';
+            Storage::disk('r2')->put($path, 'foto');
+
+            return DB::table('attachments')->insertGetId(['user_id' => $karu->id, 'path' => $path, 'created_at' => now(), 'updated_at' => now()]);
+        };
+        [$typoPhoto, $typoPipe, $keptPhoto] = [$upload(), $upload(), $upload()];
+        $this->postJson('/forms/evaluasi', ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'checks' => [
+            $this->check(['attachments' => [$typoPhoto], 'pipe_attachments' => [$typoPipe]]),
+            $this->check(['attachments' => [$keptPhoto]]),
+        ]])->assertOk();
+        $form = EvaluationForm::sole();
+        $paths = Attachment::pluck('path', 'id');
+
+        $this->delete(route('forms.evaluation.check.destroy', $form->checks->first()))->assertRedirect();
+
+        $this->assertDatabaseMissing('attachments', ['id' => $typoPhoto]);
+        $this->assertDatabaseMissing('attachments', ['id' => $typoPipe]);
+        Storage::disk('r2')->assertMissing([$paths[$typoPhoto], $paths[$typoPipe]]);
+        Storage::disk('r2')->assertExists($paths[$keptPhoto]);
+
+        $this->delete(route('forms.evaluation.destroy', $form))->assertRedirect();
+
+        $this->assertSoftDeleted('evaluation_forms', ['id' => $form->id]);
+        $this->assertDatabaseMissing('attachments', ['id' => $keptPhoto]);
+        Storage::disk('r2')->assertMissing($paths[$keptPhoto]);
+    }
+
     public function test_karu_deletes_only_their_own_check(): void
     {
         $area = Area::create(['name' => 'Area 01']);

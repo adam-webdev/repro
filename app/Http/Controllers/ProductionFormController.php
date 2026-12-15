@@ -43,10 +43,24 @@ class ProductionFormController extends Controller
         $user = $request->user();
         [$query, $from, $to] = $this->filtered($request);
 
-        $forms = $query->select(['production_forms.id', 'production_forms.form_date', 'production_forms.area_id', 'production_forms.user_id'])
+        $forms = $query->select(['production_forms.form_date', 'production_forms.area_id', 'production_forms.user_id'])
+            ->selectRaw("'form' kind")
             ->addSelect(['dt_minutes' => ProductionForm::dtMinutesQuery()]);
+        // tanggal yang baru berisi laporan Repair / verifikasi Packing ikut tampil (tidak perlu menunggu form rekapan mesin);
+        // dilewati bila difilter area, mesin atau level DT karena kedua laporan itu tidak punya area / mesin / DT
+        if (! collect(['area_id', 'machine_id', 'dt'])->contains(fn ($k) => self::queryText($request, $k) !== null)) {
+            foreach (['repair' => RepairReport::query(), 'packing' => PackingVerification::query()] as $kind => $other) {
+                $table = $other->getModel()->getTable();
+                $forms->unionAll($other->whereDate('form_date', '>=', $from)->whereDate('form_date', '<=', $to)
+                    ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
+                    ->when($request->filled('shift'), fn ($q) => $q->where('shift', $request->integer('shift')))
+                    ->when($request->filled('user_id') && $user->role !== 'karu', fn ($q) => $q->where('user_id', $request->integer('user_id')))
+                    ->selectRaw("{$table}.form_date, NULL area_id, NULL user_id, '{$kind}' kind, 0 dt_minutes"));
+            }
+        }
         $days = DB::query()->fromSub($forms, 'x')
-            ->selectRaw('form_date, COUNT(*) forms, COUNT(DISTINCT COALESCE(area_id, 0)) areas, COUNT(DISTINCT user_id) karus, SUM(dt_minutes) dt')
+            ->selectRaw("form_date, SUM(kind = 'form') forms, COUNT(DISTINCT CASE WHEN kind = 'form' THEN COALESCE(area_id, 0) END) areas,
+                COUNT(DISTINCT user_id) karus, SUM(dt_minutes) dt, SUM(kind = 'repair') repairs, SUM(kind = 'packing') packings")
             ->groupBy('form_date')->orderByDesc('form_date')
             ->paginate(31)->withQueryString();
 
@@ -159,15 +173,22 @@ class ProductionFormController extends Controller
         }, "form-rekapan_{$from}_{$to}.xlsx", ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
     }
 
-    public function create(Request $request)
+    /**
+     * Form baru hanya dari tombol + / "Isi form" di kartu area: tanggal & area sudah terisi dan terkunci.
+     * Tanpa area yang valid diarahkan ke kartu area tanggal itu (atau hari ini) untuk memilih area dulu.
+     */
+    public function create(Request $request): View|RedirectResponse
     {
-        // dari tombol + di kartu area: tanggal & area sudah terisi
+        $date = self::validDate(self::queryText($request, 'date'));
+        $areaId = Area::whereKey($request->integer('area_id'))->value('id');
+        if (! $areaId) {
+            return redirect()->route('forms.production.day', $date ?? now()->toDateString())
+                ->with('success', 'Pilih kartu area dulu (tombol + di kartu) untuk mengisi Form Rekapan.');
+        }
+
         return view('forms.production.form', [
             'form' => null, 'config' => $this->service->formConfig(), 'payload' => null,
-            'defaults' => [
-                'form_date' => self::validDate(self::queryText($request, 'date')),
-                'area_id' => Area::whereKey($request->integer('area_id'))->value('id'),
-            ],
+            'defaults' => ['form_date' => $date, 'area_id' => $areaId],
         ]);
     }
 

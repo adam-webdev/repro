@@ -193,9 +193,10 @@
             <x-info-tip>
                 <ul>
                     <li><b>Cutting time</b> = Jam kerja − (Downtime + Set Up + Bongkar); % = Cutting time ÷ Jam kerja. Hijau = mencapai target mesin, merah = di bawah.</li>
-                    <li><b>Productivity</b> = Total pcs ÷ Qty planning × 100</li>
+                    <li><b>Actual / Plan</b> = Total pcs aktual ÷ Qty planning × 100</li>
                     <li><b>Baris downtime / set up</b>: MNT = jumlah menit, FREQ = berapa kali diisi, % = menit ÷ jam kerja. Bongkar masuk kelompok Set Up.</li>
                     <li><b>Total downtime</b> = menit Downtime + Set Up + Bongkar dan % terhadap jam kerja</li>
+                    <li><b>Lihat rincian PRO</b> (tombol hijau di bawah kartu): grafik &amp; tabel PRO mana saja yang menyumbang Set Up dan Downtime di mesin itu.</li>
                 </ul>
                 <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih), per mesin (semua PRO digabung).</div>
             </x-info-tip>
@@ -218,7 +219,7 @@
                                             <div class="md-box-sub" x-text="!m.working_minutes ? 'jam kerja kosong' : 'target ' + num(m.target_efficiency, 0) + '%'"></div>
                                         </div>
                                         <div class="md-box">
-                                            <div class="md-box-label">Productivity</div>
+                                            <div class="md-box-label">Actual / Plan</div>
                                             <div class="md-box-val" x-text="m.productivity === null ? '-' : num(m.productivity, 0) + '%'"></div>
                                             <div class="md-box-sub" x-text="m.planned_qty ? num(m.pcs) + ' / ' + num(m.planned_qty) + ' pcs' : 'belum ada planning'"></div>
                                         </div>
@@ -244,12 +245,85 @@
                             </tr>
                         </tbody>
                     </table>
+                    {{-- rincian per PRO: PRO mana yang menyumbang Set Up & Downtime --}}
+                    <button type="button" class="md-pro-btn" x-show="m.pros?.length" @click="openPros(m)" :aria-label="'Rincian PRO mesin ' + m.code"
+                            title="Klik untuk melihat grafik & tabel PRO yang menyumbang Set Up / Downtime">
+                        <span class="md-pro-ico"><x-icon name="activity" :size="15" /></span>
+                        <span class="min-w-0 flex-1">
+                            <span class="block md-pro-title">Lihat rincian PRO</span>
+                            <span class="block md-pro-sub" x-text="m.pros.length + ' PRO · ' + proSummaryShort(m)"></span>
+                        </span>
+                        <span class="md-pro-go">Buka<x-icon name="chevron-right" :size="15" /></span>
+                    </button>
                 </div>
             </template>
             <div class="md-tile w-full text-center text-[13px]" style="color:var(--md-muted)" x-show="d && !d.machines.length">
                 Belum ada Form Rekapan karu untuk tanggal & grup ini.
             </div>
         </div>
+
+        {{-- ===================== POPUP: rincian PRO satu mesin ===================== --}}
+        <template x-if="pro">
+            <div>
+                <div class="md-full-backdrop" @click="closePros()"></div>
+                <div class="md-tile md-full space-y-3" role="dialog" aria-modal="true" :aria-label="'Rincian PRO ' + pro.code" @keydown.escape.window="closePros()">
+                    <div class="flex flex-wrap items-start gap-2">
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-1">
+                                <span class="md-pill" x-text="pro.code + ' · Rincian per PRO'"></span>
+                                <x-info-tip>
+                                    <ul>
+                                        <li>Satu batang = satu No. PRO di mesin ini; PRO yang sama di beberapa shift digabung.</li>
+                                        <li><b>Set Up</b> = menit Set Up + Bongkar, <b>Downtime</b> = menit Downtime yang diisi karu di baris PRO tersebut.</li>
+                                        <li><b>% jam kerja</b> = (Set Up + Downtime) ÷ waktu kerja PRO × 100. Urutan dari penyumbang menit terbesar.</li>
+                                    </ul>
+                                    <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter. Customer dari schedule produksi (No. PRO). Karu = yang menginput Form Rekapan PRO itu per shift (S1–S3).</div>
+                                </x-info-tip>
+                            </div>
+                            <div class="text-[12.5px] mt-1" style="color:var(--md-muted)" x-text="shortDate(d.filters.date) + (d.filters.shift ? ' · Shift ' + d.filters.shift : ' · semua shift')"></div>
+                        </div>
+                        <button type="button" class="md-full-btn" @click="closePros()" title="Tutup (Esc)" aria-label="Tutup rincian PRO"><x-icon name="x" :size="18" /></button>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <template x-for="k in proKpis()" :key="k.label">
+                            <div class="md-tile !p-2.5">
+                                <div class="md-kpi-label" x-text="k.label"></div>
+                                <div class="text-[20px] font-bold tabular-nums" :style="k.color ? 'color:' + k.color : ''" x-text="k.value"></div>
+                                <div class="text-[11.5px]" style="color:var(--md-muted)" x-text="k.sub"></div>
+                            </div>
+                        </template>
+                    </div>
+                    <div id="ch-md-pros"></div>
+                    <div class="overflow-x-auto">
+                        <table class="tbl text-[12.5px]">
+                            <thead><tr><th class="num">#</th><th>No. PRO</th><th>Customer</th><th x-text="proHasKaru() ? 'Shift · Karu' : 'Shift'"></th><th class="num">Total pcs</th><th class="num">Set Up</th><th class="num">Downtime</th><th class="num">% jam kerja</th><th>Penyebab</th></tr></thead>
+                            <tbody>
+                                <template x-for="(r, i) in pro.pros" :key="i">
+                                    <tr>
+                                        <td class="num" x-text="i + 1"></td>
+                                        <td class="font-medium tabular-nums" x-text="r.order_no || '(tanpa PRO)'"></td>
+                                        <td class="!whitespace-normal min-w-[140px]"><span x-text="r.customer || '–'"></span><span class="block text-[11px]" style="color:var(--md-muted)" x-show="r.dimension" x-text="r.dimension"></span></td>
+                                        <td class="!whitespace-normal min-w-[150px]">
+                                            <template x-if="r.karus"><div>
+                                                <template x-for="k in r.karus" :key="k.shift + k.name">
+                                                    <div class="leading-snug"><span class="font-semibold tabular-nums" x-text="'S' + k.shift"></span> · <span x-text="k.name"></span></div>
+                                                </template>
+                                            </div></template>
+                                            <span x-show="!r.karus" x-text="r.shifts.join(', ')"></span>
+                                        </td>
+                                        <td class="num" x-text="num(r.pcs)"></td>
+                                        <td class="num" x-text="r.setup_minutes ? num(r.setup_minutes) + ' mnt · ' + r.setup_freq + '×' : '–'"></td>
+                                        <td class="num" x-text="r.dt_minutes ? num(r.dt_minutes) + ' mnt · ' + r.dt_freq + '×' : '–'"></td>
+                                        <td class="num" x-text="r.setup_minutes + r.dt_minutes ? r.loss_pct + '%' : '–'"></td>
+                                        <td class="!whitespace-normal min-w-[200px]" x-text="r.reasons.map(x => (x.kind === 'dt' ? 'DT ' : 'SU ') + x.name + ' ' + x.minutes + ' mnt').join(' · ') || '–'"></td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </template>
     </div>
 </div>
 </x-layouts.app>

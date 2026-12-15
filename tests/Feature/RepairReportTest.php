@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\ActivityLog;
+use App\Models\Area;
 use App\Models\Attachment;
 use App\Models\Customer;
+use App\Models\Machine;
 use App\Models\RepairReport;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -16,6 +18,14 @@ use Tests\TestCase;
 class RepairReportTest extends TestCase
 {
     use RefreshDatabase;
+
+    private Machine $machine;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->machine = Machine::where('code', 'REP-501')->sole(); // dibuat migrasi mesin packing & repair
+    }
 
     private function user(string $role, string $name): User
     {
@@ -30,7 +40,7 @@ class RepairReportTest extends TestCase
     private function payload(array $overrides = [], array $item = []): array
     {
         return array_merge([
-            'form_date' => now()->subDay()->toDateString(), 'shift' => 3, 'operator_name' => 'Slamet',
+            'form_date' => now()->subDay()->toDateString(), 'shift' => 3, 'machine_id' => $this->machine->id, 'operator_name' => 'Slamet',
             'job_type' => ['repair'], 'source' => 'reprocessing',
             'ncrs' => [['ncr_no' => '156/NCR-SEF/XI/2026', 'start_time' => '18:00', 'end_time' => '22:00', 'description' => 'Repair buffing + poles']],
             'items' => [array_merge([
@@ -264,5 +274,68 @@ class RepairReportTest extends TestCase
         $this->actingAs($karu)->delete(route('forms.repair.destroy', $report))->assertRedirect(route('forms.repair.day', $date));
         $this->assertSoftDeleted('repair_reports', ['id' => $report->id, 'deleted_by' => $karu->id]);
         $this->assertSame(1, ActivityLog::where('subject_type', 'repair_report')->where('action', 'delete')->count());
+    }
+
+    public function test_a_date_with_only_a_repair_report_is_listed_in_form_rekapan(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload())->assertOk();
+        $date = now()->subDay();
+
+        $this->actingAs($karu)->get(route('forms.production.index'))->assertOk()
+            ->assertSee(route('forms.production.day', $date->toDateString()))
+            ->assertSee('Belum ada form rekapan mesin · 1 laporan repair');
+        // filter area: laporan repair tidak punya area, jadi tanggalnya tidak ikut
+        $this->actingAs($karu)->get(route('forms.production.index', ['area_id' => 1]))->assertOk()
+            ->assertDontSee(route('forms.production.day', $date->toDateString()));
+        $this->actingAs($this->user('karu', 'Purwadi'))->get(route('forms.production.index'))->assertOk()
+            ->assertDontSee(route('forms.production.day', $date->toDateString()));
+    }
+
+    public function test_karu_deletes_several_own_reports_at_once(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $other = $this->user('karu', 'Purwadi');
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload())->assertOk();
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['shift' => 1]))->assertOk();
+        $this->actingAs($other)->postJson(route('forms.repair.store'), $this->payload(['shift' => 2]))->assertOk();
+        [$first, $second, $foreign] = RepairReport::orderBy('id')->get()->all();
+        $date = $first->form_date->toDateString();
+
+        $this->actingAs($karu)->get(route('forms.repair.day', $date))->assertOk()
+            ->assertSee(route('forms.repair.destroy-many'))->assertSee('value="'.$first->id.'"', false);
+        $this->actingAs($karu)->post(route('forms.repair.destroy-many'), ['ids' => [$first->id, $foreign->id]])->assertForbidden();
+        $this->assertNotSoftDeleted($first);
+
+        $this->actingAs($karu)->post(route('forms.repair.destroy-many'), ['ids' => [$first->id, $second->id]])
+            ->assertRedirect(route('forms.repair.day', $date))->assertSessionHas('success', '2 laporan dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+        $this->assertSoftDeleted($first);
+        $this->assertSoftDeleted($second);
+        $this->assertNotSoftDeleted($foreign);
+        $this->actingAs($karu)->post(route('forms.repair.destroy-many'), ['ids' => []])->assertSessionHasErrors('ids');
+    }
+
+    public function test_repair_machine_is_required_and_only_repair_machines_are_offered(): void
+    {
+        $karu = $this->user('karu', 'Kurniawan');
+        $packing = Machine::where('code', 'M&P-502')->sole();
+
+        $this->actingAs($karu)->get(route('forms.repair.create'))->assertOk()
+            ->assertSee('Mesin repair *')->assertSee('REP-501')->assertDontSee('M&amp;P-502', false);
+        // Form Rekapan & Daily Supervisor tidak menawarkan mesin packing / repair
+        $area = Area::create(['name' => 'Area 01']);
+        $this->actingAs($karu)->get(route('forms.production.create', ['area_id' => $area->id]))->assertOk()->assertDontSee('REP-501')->assertDontSee('M&amp;P-502', false);
+        $this->actingAs($karu)->get(route('forms.evaluation.create', ['area_id' => $area->id]))->assertOk()->assertDontSee('REP-501');
+
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['machine_id' => null]))
+            ->assertStatus(422)->assertJsonValidationErrors(['machine_id' => 'Pilih mesin.']);
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload(['machine_id' => $packing->id]))
+            ->assertStatus(422)->assertJsonValidationErrors('machine_id');
+
+        $this->actingAs($karu)->postJson(route('forms.repair.store'), $this->payload())->assertOk();
+        $report = RepairReport::sole();
+        $this->assertSame($this->machine->id, $report->machine_id);
+        $this->actingAs($karu)->get(route('forms.repair.day', $report->form_date->toDateString()))->assertOk()->assertSee('REP-501');
+        $this->actingAs($karu)->get(route('forms.repair.edit', $report))->assertOk()->assertViewHas('payload', fn (array $payload) => $payload['machine_id'] === $this->machine->id);
     }
 }

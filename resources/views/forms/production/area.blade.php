@@ -67,6 +67,7 @@
                             <th class="w-8"><input type="checkbox" class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih semua"
                                 :checked="visibleIds().length && selected.length === visibleIds().length" @change="selected = $event.target.checked ? visibleIds() : []"></th>
                         @endif
+                        <th class="w-10">No</th>
                         <th>Shift</th>
                         @if ($isAdmin)<th>Karu</th>@endif
                         <th>Mesin · PRO · Material</th>
@@ -91,6 +92,7 @@
                                 <td>@if ($editableIds->contains((string) $form->id))<input type="checkbox" form="bulk-delete" name="ids[]" value="{{ $form->id }}" x-model="selected"
                                     class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih form shift {{ $form->shift }} {{ $form->user?->name }}">@endif</td>
                             @endif
+                            <td class="tabular-nums font-semibold" style="color:var(--muted)">#{{ $loop->iteration }}</td>
                             <td class="font-medium">Shift {{ $form->shift }}</td>
                             @if ($isAdmin)<td>{{ $form->user?->name }}@if ($sub = $form->substituteLabel())<span class="block text-[11.5px]" style="color:var(--muted)">{{ $sub }}</span>@endif</td>@endif
                             <td class="!whitespace-normal min-w-[180px] max-w-[320px]">

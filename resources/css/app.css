@@ -383,6 +383,15 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
 .md-card tr.md-cut td { background: #ecfdf5; font-weight: 700; }
 .md-card tr.md-sub td { background: #bfdbfe; text-align: center; font-weight: 700; font-size: 10.5px; }
 .md-card tr.md-total td { background: var(--md-teal); color: var(--md-teal-ink); font-weight: 800; }
+/* Tombol Rincian PRO di bawah kartu mesin: tampil seperti tombol (warna, ikon, "Buka ›") supaya jelas bisa diklik; warna tetap saat hover */
+.md-card .md-pro-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border-top: 2px solid var(--md-teal);
+    background: #ecfdf5; color: #065f46; text-align: left; cursor: pointer; }
+.md-card .md-pro-ico { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; background: var(--md-teal); color: var(--md-teal-ink); flex-shrink: 0; }
+.md-card .md-pro-title { font-size: 12.5px; font-weight: 800; }
+.md-card .md-pro-sub { font-size: 11px; font-weight: 500; color: #047857; opacity: .85; }
+.md-card .md-pro-go { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px 4px 10px; border-radius: 999px; background: #fff;
+    border: 1px solid #a7f3d0; font-size: 11.5px; font-weight: 700; color: #047857; flex-shrink: 0; }
+.md-card .md-pro-btn:focus-visible { outline: 2px solid var(--md-teal); outline-offset: -4px; }
 .md-card .md-plan { background: #fff7e0; color: #8a6100; font-size: 11px; font-weight: 600; padding: 3px 6px; }
 /* Kotak Efficiency & Productivity di kartu mesin */
 .md-card td.md-boxes { padding: 0; text-transform: none; }

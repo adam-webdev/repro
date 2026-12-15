@@ -88,7 +88,8 @@ class MonitoringDailyService
      * @param  array{groups: list<string>, area_id: ?int, date: string, shift: ?int}  $f
      * @return array<string, mixed>
      */
-    public function data(array $f): array
+    /** @param  bool  $withKaru  false untuk karu: nama karu pengisi tidak dikirim (karu tidak melihat nama karu lain) */
+    public function data(array $f, bool $withKaru = true): array
     {
         $date = Carbon::parse($f['date']);
         $monthStart = $date->copy()->startOfMonth();
@@ -101,7 +102,11 @@ class MonitoringDailyService
         $planning = $this->planning($from->toDateString(), $monthEnd->toDateString(), $f);
         $day = $date->toDateString();
         $prev = $prevDate->toDateString();
-        $machines = $this->machineRows($items->where('date', $day), $problems->where('date', $day), $planning->where('date', $day));
+        $machines = $this->machineRows($items->where('date', $day), $problems->where('date', $day), $planning->where('date', $day),
+            $this->customersByPro($items->where('date', $day)->pluck('order_no')->filter()->unique()->values()));
+        if (! $withKaru) {
+            $machines = array_map(fn (array $m) => ['pros' => array_map(fn (array $p) => array_diff_key($p, ['karus' => true]), $m['pros'])] + $m, $machines);
+        }
 
         $kpi = $this->kpi($items->where('date', $day), $planning->where('date', $day));
         $kpiPrev = $this->kpi($items->where('date', $prev), $planning->where('date', $prev));
@@ -200,12 +205,14 @@ class MonitoringDailyService
             ->join('production_forms as f', 'f.id', '=', 'i.production_form_id')
             ->join('machines as m', 'm.id', '=', 'i.machine_id')
             ->leftJoinSub($loss, 'l', 'l.production_form_item_id', '=', 'i.id')
+            ->leftJoin('users as u', 'u.id', '=', 'f.user_id')
+            ->leftJoin('users as sub', 'sub.id', '=', 'f.substitute_for_id')
             ->whereNull('f.deleted_at')
             ->whereBetween('f.form_date', [$from, $to])
             ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
             ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
             ->when($f['shift'], fn ($q) => $q->where('f.shift', $f['shift']))
-            ->select('i.id', 'f.form_date', 'i.machine_id', 'm.code', 'm.target_efficiency', 'm.daily_target_pcs',
+            ->select('i.id', 'f.form_date', 'f.shift', 'u.name as karu_name', 'f.by_substitute', 'sub.name as substitute_for_name', 'i.order_no', 'i.dimension', 'i.machine_id', 'm.code', 'm.target_efficiency', 'm.daily_target_pcs',
                 'i.ok_qty', 'i.second_grade_qty', 'i.nc_qty', 'i.working_minutes', 'i.std_output', 'i.act_output', 'l.loss_minutes')
             ->get()
             ->map(function ($r) {
@@ -214,7 +221,13 @@ class MonitoringDailyService
                 $std = self::stdPcs($r->std_output !== null ? (float) $r->std_output : null, $cut);
 
                 return (object) [
+                    'id' => (int) $r->id,
                     'date' => substr((string) $r->form_date, 0, 10),
+                    'shift' => (int) $r->shift,
+                    // karu pengisi Form Rekapan, mis. "Budi (Pengganti Kurniawan)" (sama dengan karuLabel di form)
+                    'karu' => ($r->karu_name ?? '–').($r->by_substitute ? ' ('.trim('Pengganti '.($r->substitute_for_name ?? '')).')' : ''),
+                    'order_no' => $r->order_no,
+                    'dimension' => $r->dimension,
                     'machine_id' => (int) $r->machine_id,
                     'code' => $r->code,
                     'target_efficiency' => $r->target_efficiency !== null ? (float) $r->target_efficiency : null,
@@ -245,11 +258,12 @@ class MonitoringDailyService
             ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
             ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
             ->when($f['shift'], fn ($q) => $q->where('f.shift', $f['shift']))
-            ->select('f.form_date', 'i.machine_id', 'p.kind', 'o.label', 'p.other_text', 'p.minutes')
+            ->select('f.form_date', 'i.machine_id', 'p.production_form_item_id', 'p.kind', 'o.label', 'p.other_text', 'p.minutes')
             ->get()
             ->map(fn ($r) => (object) [
                 'date' => substr((string) $r->form_date, 0, 10),
                 'machine_id' => (int) $r->machine_id,
+                'item_id' => (int) $r->production_form_item_id,
                 'kind' => in_array($r->kind, ['setup', 'bongkar'], true) ? 'setup' : 'dt',
                 'name' => $r->label ?? ('Lainnya: '.($r->other_text ?: '-')),
                 'minutes' => (int) $r->minutes,
@@ -348,7 +362,8 @@ class MonitoringDailyService
      *
      * @return list<array<string, mixed>>
      */
-    private function machineRows(Collection $items, Collection $problems, Collection $planning): array
+    /** @param  Collection<string, string>  $customers  nama customer per No. PRO (dari schedule) */
+    private function machineRows(Collection $items, Collection $problems, Collection $planning, Collection $customers): array
     {
         $defaultTarget = (float) config('production.monitoring.target_efficiency', 85);
         $probByMachine = $problems->groupBy('machine_id');
@@ -358,7 +373,7 @@ class MonitoringDailyService
         // Mesin yang punya Form Rekapan atau planning; yang belum ada datanya tampil 0.
         $ids = $itemsByMachine->keys()->merge($planByMachine->keys())->unique();
 
-        return $ids->map(function (int $machineId) use ($itemsByMachine, $planByMachine, $probByMachine, $defaultTarget) {
+        return $ids->map(function (int $machineId) use ($itemsByMachine, $planByMachine, $probByMachine, $defaultTarget, $customers) {
             $rows = $itemsByMachine->get($machineId, collect());
             $plans = $planByMachine->get($machineId, collect());
             $first = $rows->first() ?? $plans->first();
@@ -397,6 +412,7 @@ class MonitoringDailyService
                 'efficiency' => self::efficiency((float) $rows->sum('pcs_with_std'), (float) $rows->sum('std_pcs')),
                 'target_efficiency' => $first->target_efficiency ?? $defaultTarget,
                 'ng_rate' => self::percent($ng, $pcs, 2) ?? 0,
+                'pros' => self::proRows($rows, $probs, $customers),
                 'table' => [
                     'cutting' => ['minutes' => $cut, 'pct' => self::percent($cut, $totalTime, 0) ?? 0],
                     'downtime' => $activities('dt'),
@@ -405,6 +421,68 @@ class MonitoringDailyService
                 ],
             ];
         })->sortBy('code')->values()->all();
+    }
+
+    /**
+     * Rincian per PRO satu mesin (tombol "Rincian PRO" di kartu mesin): PRO yang sama di beberapa shift digabung.
+     * Set Up (termasuk Bongkar) & Downtime dihitung dari problem yang diisi di baris PRO itu; urut dari menit Set Up + DT terbesar.
+     *
+     * @param  Collection<int, object>  $rows  baris item (PRO) mesin ini
+     * @param  Collection<int, object>  $probs  problem mesin ini
+     * @param  Collection<string, string>  $customers
+     * @return list<array<string, mixed>>
+     */
+    public static function proRows(Collection $rows, Collection $probs, Collection $customers): array
+    {
+        $probsByItem = $probs->groupBy('item_id');
+
+        return $rows->groupBy(fn ($r) => (string) ($r->order_no ?? ''))
+            ->map(function (Collection $group, string $orderNo) use ($probsByItem, $customers) {
+                $p = $group->flatMap(fn ($r) => $probsByItem->get($r->id, collect()));
+                $work = (int) $group->sum('work');
+                $setup = (int) $p->where('kind', 'setup')->sum('minutes');
+                $dt = (int) $p->where('kind', 'dt')->sum('minutes');
+
+                return [
+                    'order_no' => $orderNo !== '' ? $orderNo : null,
+                    'customer' => $orderNo !== '' ? $customers->get($orderNo) : null,
+                    'dimension' => $group->pluck('dimension')->filter()->first(),
+                    'shifts' => $group->pluck('shift')->unique()->sort()->values()->all(),
+                    // karu yang menginput PRO ini per shift (hanya dikirim ke supervisor / admin, lihat data())
+                    'karus' => $group->map(fn ($r) => ['shift' => $r->shift, 'name' => $r->karu])
+                        ->unique(fn ($k) => $k['shift'].'|'.$k['name'])->sortBy('shift')->values()->all(),
+                    'pcs' => (int) $group->sum('pcs'),
+                    'working_minutes' => $work,
+                    'setup_minutes' => $setup,
+                    'setup_freq' => $p->where('kind', 'setup')->count(),
+                    'dt_minutes' => $dt,
+                    'dt_freq' => $p->where('kind', 'dt')->count(),
+                    'loss_pct' => self::percent($setup + $dt, $work, 0) ?? 0,
+                    'reasons' => $p->groupBy(fn ($x) => $x->kind.'|'.$x->name)
+                        ->map(fn (Collection $g) => ['kind' => $g->first()->kind, 'name' => $g->first()->name, 'minutes' => (int) $g->sum('minutes'), 'freq' => $g->count()])
+                        ->sortBy([['minutes', 'desc'], ['freq', 'desc']])->values()->all(),
+                ];
+            })
+            ->sortBy([fn ($a, $b) => ($b['setup_minutes'] + $b['dt_minutes']) <=> ($a['setup_minutes'] + $a['dt_minutes']), fn ($a, $b) => $b['pcs'] <=> $a['pcs']])
+            ->values()->all();
+    }
+
+    /**
+     * Nama customer per No. PRO dari schedule (baris terbaru yang punya customer).
+     *
+     * @param  Collection<int, string>  $orderNos
+     * @return Collection<string, string>
+     */
+    private function customersByPro(Collection $orderNos): Collection
+    {
+        if ($orderNos->isEmpty()) {
+            return collect();
+        }
+
+        return DB::table('production_schedules as s')->join('customers as c', 'c.id', '=', 's.customer_id')
+            ->whereIn('s.order_no', $orderNos->all())
+            ->orderBy('s.schedule_date')
+            ->pluck('c.name', 's.order_no');
     }
 
     /**

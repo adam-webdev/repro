@@ -135,6 +135,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/repair/{report}/edit', [RepairReportController::class, 'edit'])->name('forms.repair.edit');
         Route::put('/forms/repair/{report}', [RepairReportController::class, 'update'])->name('forms.repair.update');
         Route::delete('/forms/repair/{report}', [RepairReportController::class, 'destroy'])->name('forms.repair.destroy');
+        Route::post('/forms/repair/hapus', [RepairReportController::class, 'destroyMany'])->name('forms.repair.destroy-many');
 
         // Verifikasi Quantity Hasil Packing (PRD/PP/27), kartu "Packing" di Form Rekapan
         Route::get('/forms/verifikasi-packing/create', [PackingVerificationController::class, 'create'])->name('forms.packing-verification.create');
@@ -142,6 +143,7 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::get('/forms/verifikasi-packing/{form}/edit', [PackingVerificationController::class, 'edit'])->name('forms.packing-verification.edit');
         Route::put('/forms/verifikasi-packing/{form}', [PackingVerificationController::class, 'update'])->name('forms.packing-verification.update');
         Route::delete('/forms/verifikasi-packing/{form}', [PackingVerificationController::class, 'destroy'])->name('forms.packing-verification.destroy');
+        Route::post('/forms/verifikasi-packing/hapus', [PackingVerificationController::class, 'destroyMany'])->name('forms.packing-verification.destroy-many');
 
         Route::post('/attachments', [AttachmentController::class, 'store'])->name('attachments.store');
     });

@@ -66,6 +66,26 @@ class ScheduleTest extends TestCase
         return new UploadedFile($path, $name, null, null, true);
     }
 
+    /** File template PPIC terbaru: header di baris 6, kolom B–U (TANGGAL … PCS / JAM), lalu kolom aktual seperti di Excel. */
+    private function ppicFile(array $rows): UploadedFile
+    {
+        $path = tempnam(sys_get_temp_dir(), 'sch').'.xlsx';
+        $writer = new Writer;
+        $writer->openToFile($path);
+        $writer->getCurrentSheet()->setName('DATA');
+        foreach ([[], [], [], ['', '', '', '', '', '', '', '', '', '', '', '', '', 99999], []] as $top) {
+            $writer->addRow(Row::fromValues($top));
+        }
+        $writer->addRow(Row::fromValues(['', 'TANGGAL', 'AREA', 'CUSTOMER', 'PROSES', 'WORK CENTER', 'NO PRO', 'KODE MATERIAL', 'PS', 'SPEC', 'D', 'T', 'L',
+            'PLANNING PCS', 'PLANNING KG', 'Bahan LT', 'SET UP', 'JAM KERJA', 'REMARKS', 'TOTAL JAM', 'PCS / JAM', 'TOTAL STD', 'ACT/JAM (CT)', 'ACT/PLAN', 'OK']));
+        foreach ($rows as $r) {
+            $writer->addRow(Row::fromValues(['', ...$r]));
+        }
+        $writer->close();
+
+        return new UploadedFile($path, 'tamplate schedule sesuai pro.xlsm', null, null, true);
+    }
+
     /** @return list<mixed> */
     private function row(float $date, string $machine, string|int $pro, string $customer, ?float $start, ?float $finish, int|float|string $plan): array
     {
@@ -101,6 +121,26 @@ class ScheduleTest extends TestCase
 
         $this->assertSame(['500000451041', '500000451529', '500000459999'], ProductionSchedule::orderBy('order_no')->pluck('order_no')->all());
         $this->assertSame(['500000459999'], ProductionSchedule::whereDate('schedule_date', '2026-12-02')->pluck('order_no')->all());
+    }
+
+    public function test_supervisor_imports_the_new_ppic_template_columns_b_to_u(): void
+    {
+        $spv = $this->supervisor();
+        $this->actingAs($spv)->post('/schedules/import', ['file' => $this->ppicFile([
+            [46357, 'AREA 02', 'RINNAI INDONESIA', 10, 'CUTP-501', 500000454185, 'X1B13AIA0100+09280', 'F008', '', 12.7, 1, 928,
+                3175.4, 1017.44, 'LT-01', 15, 7.5, 'Prioritas kirim', 3.02, 1050, '=U7/60*AF7', 1433.9, 3.77, 11913],
+            // nilai yang bukan angka (mis. tanggal tersalin ke PLANNING KG) dikosongkan dengan peringatan, baris tetap masuk
+            [46357, '#N/A', 'RINNAI INDONESIA', 13, 'CUTP-501', 500000451278, 'X1B13AIA0100+09280', '', '', 12.7, 1, 928, 500, 'kemarin', '', '', '', '', '', 900],
+        ])])->assertSessionHas('success')->assertSessionHas('importWarnings', fn (array $w) => str_contains(implode(' ', $w), 'PLANNING KG "kemarin" bukan angka yang valid'));
+
+        $s = ProductionSchedule::where('order_no', '500000454185')->sole();
+        $this->assertSame([3175, 1050, 1017.44, 15.0, 7.5, 'Prioritas kirim', 3.02, 'LT-01', 'Ø12,7 × 1 × 928', null],
+            [$s->planned_qty, $s->std_per_hour, $s->planned_kg, $s->setup_time, $s->work_time, $s->remarks, $s->total_hours, $s->material_lt, $s->dimensionText(), $s->start_at]);
+        $second = ProductionSchedule::where('order_no', '500000451278')->sole();
+        $this->assertSame([500, 900, null], [$second->planned_qty, $second->std_per_hour, $second->planned_kg]);
+
+        $this->actingAs($spv)->get('/schedules?from=2026-12-01&to=2026-12-01')->assertOk()
+            ->assertSee('Planning kg')->assertSee('1017,44')->assertSee('Prioritas kirim')->assertDontSee('<th>Start</th>', false);
     }
 
     public function test_an_unknown_machine_or_bad_pro_is_imported_empty_with_a_warning_instead_of_rejecting_the_file(): void
@@ -249,7 +289,7 @@ class ScheduleTest extends TestCase
         $this->actingAs($spv)->from('/schedules')->post('/schedules/import', ['file' => $this->scheduleFile([$long, $huge, $text, $badTime])])
             ->assertSessionMissing('importErrors')->assertSessionHas('importWarnings', [
                 'Baris 4: CUSTOMER dipotong jadi 150 karakter (baris tetap disimpan, perbaiki lewat Edit).',
-                'Baris 5: PLANNING "10000001" bukan angka yang valid, dikosongkan; D "9999999" bukan angka / ukuran kotak (mis. 22,2 atau 32/32), dikosongkan (baris tetap disimpan, perbaiki lewat Edit).',
+                'Baris 5: PLANNING PCS "10000001" bukan angka yang valid, dikosongkan; D "9999999" bukan angka / ukuran kotak (mis. 22,2 atau 32/32), dikosongkan (baris tetap disimpan, perbaiki lewat Edit).',
                 'Baris 6: KODE MATERIAL dipotong jadi 60 karakter (baris tetap disimpan, perbaiki lewat Edit).',
                 'Baris 7: D "Ø 22" bukan angka / ukuran kotak (mis. 22,2 atau 32/32), dikosongkan; START bukan tanggal / jam yang valid, dikosongkan (baris tetap disimpan, perbaiki lewat Edit).',
             ]);
@@ -389,6 +429,18 @@ class ScheduleTest extends TestCase
             ->assertSessionHasErrors(['schedule_date' => 'Tanggal sudah lewat. Schedule hanya bisa ditambah untuk hari ini dan ke depan.', 'customer', 'planned_qty', 'diameter_mm', 'start_at' => 'Start tidak valid.', 'finish_at' => 'Finish tidak valid.']);
         $this->assertSame(1750, $schedule->fresh()->planned_qty);
 
+        // kolom template PPIC baru: tersimpan lewat Tambah / Edit, Start lama tidak hilang walau form tidak mengirimnya lagi
+        $ppic = ['planned_kg' => '1017.44', 'setup_time' => '0.5', 'work_time' => '7', 'remarks' => '<b>Prioritas</b> kirim', 'total_hours' => '7.5', 'std_per_hour' => '250'];
+        $this->actingAs($spv)->put("/schedules/{$schedule->id}", $ppic + array_diff_key($input, array_flip(['start_at', 'finish_at'])))->assertSessionHasNoErrors();
+        $schedule->refresh();
+        $this->assertSame([1017.44, 0.5, 7.0, 'Prioritas kirim', 7.5, 250, '2026-12-01 07:00'],
+            [$schedule->planned_kg, $schedule->setup_time, $schedule->work_time, $schedule->remarks, $schedule->total_hours, $schedule->std_per_hour, $schedule->start_at->format('Y-m-d H:i')]);
+        $this->actingAs($spv)->put("/schedules/{$schedule->id}", ['planned_kg' => '-1', 'setup_time' => 'abc', 'work_time' => '100000000', 'remarks' => str_repeat('R', 192), 'total_hours' => 'x'] + $input)
+            ->assertSessionHasErrors(['planned_kg', 'setup_time', 'work_time', 'remarks', 'total_hours']);
+        $this->assertSame(1017.44, $schedule->fresh()->planned_kg);
+        $this->actingAs($spv)->put("/schedules/{$schedule->id}", ['planned_kg' => '', 'remarks' => ''] + $input)->assertSessionHasNoErrors();
+        $this->assertSame([null, null], [$schedule->fresh()->planned_kg, $schedule->fresh()->remarks]);
+
         $this->actingAs($spv)->delete("/schedules/{$schedule->id}", ['back' => $back])->assertRedirect();
         $this->assertSame(0, ProductionSchedule::count());
     }
@@ -426,8 +478,8 @@ class ScheduleTest extends TestCase
     {
         $karu = $this->karu();
 
-        $this->actingAs($karu)->get('/forms/produksi/create')->assertOk()->assertSee('Cari No. PRO / customer')->assertSee('scheduleUrl', false);
-        $this->actingAs($karu)->get('/forms/evaluasi/create')->assertOk()->assertSee('cari No. PRO / customer di schedule');
+        $this->actingAs($karu)->get('/forms/produksi/create?area_id='.$this->area->id)->assertOk()->assertSee('Cari No. PRO / customer')->assertSee('scheduleUrl', false);
+        $this->actingAs($karu)->get('/forms/evaluasi/create?area_id='.$this->area->id)->assertOk()->assertSee('cari No. PRO / customer di schedule');
         $this->actingAs($karu)->get('/forms/packing/packing/create')->assertOk()->assertSee('termasuk PRO yang sudah selesai');
         $this->actingAs($karu)->get('/forms/repair/create')->assertOk()->assertSee('termasuk PRO yang sudah selesai');
     }
@@ -537,17 +589,18 @@ class ScheduleTest extends TestCase
         $book = IOFactory::load($path);
 
         $data = $book->getSheetByName('DATA');
-        $this->assertSame(['TANGGAL', 'WORK CENTER', 'NO PRO', 'PLANNING', 'TOTAL STD', 'OK', 'NG', 'JK', 'CT', 'SU', 'DT'],
-            array_map(fn ($c) => $data->getCell($c.'6')->getValue(), ['B', 'F', 'G', 'R', 'S', 'X', 'Z', 'AB', 'AC', 'AE', 'AF']));
+        $this->assertSame(['TANGGAL', 'WORK CENTER', 'NO PRO', 'PLANNING PCS', 'PCS / JAM', 'TOTAL STD', 'OK', 'NG', 'JK', 'CT', 'SU', 'DT'],
+            array_map(fn ($c) => $data->getCell($c.'6')->getValue(), ['B', 'F', 'G', 'N', 'U', 'V', 'AA', 'AC', 'AE', 'AF', 'AH', 'AI']));
         $row = fn (int $r, array $cols) => array_map(fn ($c) => $data->getCell($c.$r)->getCalculatedValue(), $cols);
         // PRO 1: OK 1000, NC 2, NG 3, JK 720, SU 20, DT 10 → CT 690; ACT/PLAN = 1005 / 1000
         $this->assertSame(['RINNAI INDONESIA', 'Haven', 'CUTP-501', '500000451683', '40/20', 1000, 1000, 2, 3, 1005, 720, 690, 30, 20, 10, 'S1 Syarif, S2 Syarif'],
-            $row(7, ['D', 'E', 'F', 'G', 'K', 'R', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG']));
-        $this->assertEqualsWithDelta(1.005, $data->getCell('U7')->getCalculatedValue(), 0.0001);
-        $this->assertEqualsWithDelta(690 / 720, $data->getCell('W7')->getCalculatedValue(), 0.0001);
+            $row(7, ['D', 'E', 'F', 'G', 'K', 'N', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI', 'AJ']));
+        $this->assertEqualsWithDelta(1.005, $data->getCell('X7')->getCalculatedValue(), 0.0001);
+        $this->assertEqualsWithDelta(690 / 720, $data->getCell('Z7')->getCalculatedValue(), 0.0001);
+        $this->assertEqualsWithDelta(1430 / 60 * 690, $data->getCell('V7')->getCalculatedValue(), 0.0001, 'TOTAL STD = PCS / JAM ÷ 60 × CT');
         // PRO 2 belum diisi karu: kolom actual kosong
-        $this->assertSame(['500000451684', null, '', ''], $row(8, ['G', 'X', 'AA', 'U']));
-        $this->assertSame(1500, (int) $data->getCell('R4')->getCalculatedValue());
+        $this->assertSame(['500000451684', null, '', ''], $row(8, ['G', 'AA', 'AD', 'X']));
+        $this->assertSame(1500, (int) $data->getCell('N4')->getCalculatedValue());
 
         $inputs = $book->getSheetByName('INPUT KARU');
         $this->assertSame([['500000451683', 'RINNAI INDONESIA', 600, 'Ya'], ['500000451683', 'RINNAI INDONESIA', 400, 'Ya'], ['500000459999', null, 50, 'Tidak']],

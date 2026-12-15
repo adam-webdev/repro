@@ -41,7 +41,7 @@ return [
         'CUTC-503' => ['Area 02', 'Gd Eksisting'], 'CUTC-504' => ['Area 02', 'Gd Eksisting'],
         'CUTC-508' => ['Area 02', 'Gd Eksisting'], 'CUTC-511' => ['Area 02', 'Gd Eksisting'],
         'CUTC-513' => ['Area 02', 'Gd Eksisting'], 'CUTC-514' => ['Area 02', 'Gd Eksisting'],
-        'CUTC-516' => ['Area 03', 'Gd Eksisting'], 'CUTC-517' => ['Area 02', 'Gd Eksisting'],
+        'CUTC-516' => ['Area 03', 'Gd Eksisting'], 'CUTC-517' => ['Area 01', 'Gd Eksisting'],
         'CUTC-518' => ['Area 02', 'Gd Eksisting'], 'CUTC-521' => ['Area 03', 'Gd Ekspansi'],
         'CUTC-522' => ['Area 03', 'Gd Ekspansi'], 'CUTC-525' => ['Area 03', 'Gd Ekspansi'],
         'CUTH-512' => ['Area 01', 'Gd Eksisting'], 'CUTL-501' => ['Area 01', 'Gd Eksisting'],
@@ -54,8 +54,8 @@ return [
         'CUTP-512' => ['Area 03', 'Gd Ekspansi'], 'CUTS-501' => ['Area 01', 'Gd Eksisting'],
         'DEB-502' => ['Area 03', 'Gd Eksisting'], 'DEB-505' => ['Area 02', 'Gd Eksisting'],
         'DEB-510' => ['Area 03', 'Gd Ekspansi'], 'DEB-511' => ['Area 03', 'Gd Ekspansi'],
-        'EBR-507' => ['Area 03', 'Gd Ekspansi'], 'EBR-511' => ['Area 03', 'Gd Eksisting'],
-        'EBR-515' => ['Area 03', 'Gd Eksisting'], 'EXSW-501' => ['Area 03', 'Gd Ekspansi'],
+        'EBR-507' => ['Area 03', 'Gd Ekspansi'], 'EBR-511' => ['Area 02', 'Gd Eksisting'],
+        'EBR-515' => ['Area 02', 'Gd Eksisting'], 'EXSW-501' => ['Area 03', 'Gd Ekspansi'],
         'EXSW-502' => ['Area 03', 'Gd Ekspansi'], 'EXSW-503' => ['Area 03', 'Gd Ekspansi'],
         // Ada di data tapi tidak ada di Sheet2 -> area belum diketahui
         'HZS-501' => [null, null],
@@ -192,6 +192,15 @@ return [
         'Brushing' => ['EBR'],
         'Swaging' => ['EXSW'],
         'Horizon' => ['HZS'],
+    ],
+
+    /*
+    | Mesin proses di luar area produksi (kolom machines.type): dipilih di form Verifikasi Packing & Laporan Repair,
+    | tidak muncul di daftar mesin Form Rekapan / Form Daily Supervisor.
+    */
+    'process_machines' => [
+        'packing' => ['type' => 'M&P', 'label' => 'Mesin packing'],
+        'repair' => ['type' => 'REP', 'label' => 'Mesin repair'],
     ],
 
     'machine_types' => [

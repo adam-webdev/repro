@@ -79,7 +79,7 @@ class DashboardController extends Controller
 
     public function karuData(Request $request, MonitoringDailyService $service)
     {
-        return response()->json($service->data($service->filters($request->all())));
+        return response()->json($service->data($service->filters($request->all()), $request->user()->role !== 'karu'));
     }
 
     private function filterOptions(): array

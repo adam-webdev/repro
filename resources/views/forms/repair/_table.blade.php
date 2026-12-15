@@ -2,8 +2,10 @@
     Tabel Laporan Sortir / Rework / Repair, kolom mengikuti lembar QCC/QM/29.
     $reports  : koleksi RepairReport (items.customer ikut dimuat)
     $withHead : true = tampilkan kolom laporan (shift, karu, waktu kerja, pekerjaan, aksi) di depan baris pipa
+    $selectIds: (opsional) id yang boleh diceklis untuk hapus banyak; kolom ceklis hanya tampil bila diisi
 --}}
 @php
+    $selectIds ??= null;
     $dec = fn ($v) => $v === null ? '–' : rtrim(rtrim(number_format((float) $v, 2, ',', '.'), '0'), ',');
     $int = fn ($v) => number_format((int) $v, 0, ',', '.');
     $isAdmin = auth()->user()->role !== 'karu';
@@ -11,6 +13,8 @@
 <div class="overflow-x-auto">
     <table class="tbl">
         <thead><tr>
+            @if ($selectIds?->isNotEmpty())<th class="w-8"><input type="checkbox" class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih semua"
+                    :checked="selected.length === all.length" @change="selected = $event.target.checked ? [...all] : []"></th>@endif
             @if ($withHead)
                 <th>Shift</th>
                 @if ($isAdmin)<th>Karu</th>@endif
@@ -26,9 +30,13 @@
         @foreach ($reports as $r)
             @foreach ($r->items as $j => $it)
                 <tr>
+                    @if ($selectIds?->isNotEmpty() && $j === 0)
+                        <td rowspan="{{ $r->items->count() }}" class="align-top">@if ($selectIds->contains((string) $r->id))<input type="checkbox" form="bulk-delete" name="ids[]" value="{{ $r->id }}" x-model="selected"
+                            class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih laporan shift {{ $r->shift }}">@endif</td>
+                    @endif
                     @if ($withHead && $j === 0)
                         @php $span = $r->items->count(); @endphp
-                        <td rowspan="{{ $span }}" class="font-medium align-top">Shift {{ $r->shift }}</td>
+                        <td rowspan="{{ $span }}" class="font-medium align-top">Shift {{ $r->shift }}@if ($r->machine)<span class="block text-[11.5px] font-normal" style="color:var(--muted)">{{ $r->machine->code }}</span>@endif</td>
                         @if ($isAdmin)
                             <td rowspan="{{ $span }}" class="align-top">{{ $r->user?->name }}
                                 @if ($r->operator_name)<span class="block text-[11.5px]" style="color:var(--muted)">Operator: {{ $r->operator_name }}</span>@endif

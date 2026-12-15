@@ -34,7 +34,7 @@ class RepairReportController extends Controller
             'date' => Carbon::parse($date),
             'reports' => RepairReport::query()->whereDate('form_date', $date)
                 ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
-                ->with(['user', 'substituteFor', 'items.customer', 'ncrs'])
+                ->with(['user', 'substituteFor', 'items.customer', 'ncrs', 'machine:id,code'])
                 ->orderBy('shift')->orderBy('start_time')->orderBy('id')->get(),
             'canCreate' => $user->hasRole('karu'),
         ]);
@@ -78,7 +78,7 @@ class RepairReportController extends Controller
     public function show(Request $request, RepairReport $report): View
     {
         $this->authorizeView($request, $report);
-        $report->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer', 'attachments', 'ncrs']);
+        $report->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer', 'attachments', 'ncrs', 'machine:id,code']);
 
         return view('forms.repair.show', [
             'form' => $report,
@@ -100,6 +100,7 @@ class RepairReportController extends Controller
             'payload' => [
                 'form_date' => $report->form_date->toDateString(),
                 'shift' => $report->shift,
+                'machine_id' => $report->machine_id,
                 'substitute_for_id' => $report->substitute_for_id,
                 'operator_name' => $report->operator_name,
                 'photos' => $report->attachments->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
@@ -133,6 +134,26 @@ class RepairReportController extends Controller
         $this->service->delete($request, $report);
 
         return redirect($back)->with('success', 'Laporan dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+    }
+
+    /** Hapus beberapa laporan sekaligus (ceklis di halaman tanggal), lalu kembali ke halaman tanggal itu. */
+    public function destroyMany(Request $request): RedirectResponse
+    {
+        $data = $request->validate(
+            ['ids' => ['required', 'array', 'max:100'], 'ids.*' => ['integer', 'distinct']],
+            ['ids.required' => 'Pilih minimal satu laporan yang akan dihapus.'],
+        );
+        $reports = RepairReport::whereIn('id', $data['ids'])->get();
+        abort_if($reports->isEmpty(), 404);
+        abort_if($reports->contains(fn (RepairReport $report) => ! KaruFormService::canEdit($request->user(), $report)), 403,
+            'Anda hanya bisa menghapus laporan yang Anda input sendiri.');
+
+        $back = $this->dayUrl($reports->first());
+        foreach ($reports as $report) {
+            $this->service->delete($request, $report);
+        }
+
+        return redirect($back)->with('success', $reports->count().' laporan dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
     }
 
     private function download(Spreadsheet $book, string $filename): StreamedResponse

@@ -23,6 +23,10 @@ class ProductionSchedule extends Model
         'finish_at' => 'datetime',
         'thickness_mm' => 'float',
         'length_mm' => 'float',
+        'planned_kg' => 'float',
+        'setup_time' => 'float',
+        'work_time' => 'float',
+        'total_hours' => 'float',
     ];
 
     /** Disimpan tanggal saja (tanpa jam) supaya filter rentang tanggal tepat di semua database. */

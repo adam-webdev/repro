@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /**
@@ -37,6 +39,26 @@ class Attachment extends Model
         }
 
         return null;
+    }
+
+    /**
+     * Hapus foto beserta filenya di disk aktif (R2) dan local. File baru dihapus setelah transaksi berhasil,
+     * jadi bila simpan / hapus form gagal, foto tetap utuh.
+     *
+     * @param  Collection<int, Attachment>  $attachments
+     */
+    public static function purge(Collection $attachments): void
+    {
+        if ($attachments->isEmpty()) {
+            return;
+        }
+        static::whereIn('id', $attachments->pluck('id'))->delete();
+        $paths = $attachments->pluck('path')->filter()->unique()->values()->all();
+        DB::afterCommit(function () use ($paths): void {
+            foreach (array_unique([config('filesystems.evidence_disk'), 'local']) as $disk) {
+                Storage::disk($disk)->delete($paths);
+            }
+        });
     }
 
     public function attachable()

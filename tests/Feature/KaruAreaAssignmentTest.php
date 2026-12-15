@@ -60,7 +60,7 @@ class KaruAreaAssignmentTest extends TestCase
         $this->actingAs($karu)->get("/forms/evaluasi/hari/{$date}")->assertOk()
             ->assertSee(route('forms.evaluation.create', ['date' => $date, 'area_id' => $this->area1->id]))
             ->assertSee(route('forms.evaluation.create', ['date' => $date, 'area_id' => $this->area2->id]));
-        $this->actingAs($karu)->get('/forms/produksi/create')->assertOk()->assertSee('Nama operator *')->assertDontSee('Menggantikan karu (opsional)');
+        $this->actingAs($karu)->get('/forms/produksi/create?area_id='.$this->area1->id)->assertOk()->assertSee('Nama operator *')->assertDontSee('Menggantikan karu (opsional)');
 
         // tidak boleh menggantikan diri sendiri
         $this->actingAs($karu)->postJson('/forms/evaluasi', $this->evaluation(['area_id' => $this->area2->id, 'substitute_for_id' => $karu->id]))
@@ -78,7 +78,7 @@ class KaruAreaAssignmentTest extends TestCase
     {
         $fixed = $this->user('ka044', ['name' => 'Kurniawan', 'area_id' => $this->area1->id]);
         $substitute = $this->user('budi', ['name' => 'Budi', 'is_substitute' => true]);
-        $this->actingAs($substitute)->get('/forms/evaluasi/create')->assertOk()->assertSee('Nama operator *');
+        $this->actingAs($substitute)->get('/forms/evaluasi/create?area_id='.$this->area1->id)->assertOk()->assertSee('Nama operator *');
 
         $this->actingAs($substitute)->postJson('/forms/evaluasi', $this->evaluation([]))
             ->assertStatus(422)->assertJsonValidationErrors('area_id');

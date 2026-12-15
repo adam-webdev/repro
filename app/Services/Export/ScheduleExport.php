@@ -16,8 +16,9 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 /**
  * Export schedule produksi + actual isian karu, tata letak mengikuti sheet DATA template schedule (docs "tamplate schedule").
- *  - DATA        : satu baris = satu baris schedule. Kolom B–R dari schedule, kolom actual (OK, NC, NG, JK, CT, SU, DT) dari
- *                  Form Rekapan karu dengan tanggal, mesin & No. PRO yang sama; TOTAL STD, ACT/JAM, ACT/PLAN, ACT/STD% & CT% rumus seperti template.
+ *  - DATA        : satu baris = satu baris schedule. Kolom B–U dari schedule (template PPIC "tamplate schedule sesuai pro"), kolom actual
+ *                  (OK, NC, NG, JK, CT, SU, DT) dari Form Rekapan karu dengan tanggal, mesin & No. PRO yang sama; TOTAL STD, ACT/JAM, ACT/PLAN,
+ *                  ACT/STD% & CT% rumus seperti template (TOTAL STD = PCS / JAM ÷ 60 × CT).
  *  - INPUT KARU  : semua isian Form Rekapan pada rentang tanggal & filter area / mesin / proses yang sama, termasuk PRO di luar schedule.
  * NG = Reject (second_grade_qty); SU = Set Up + Bongkar; CT = Jam kerja − (SU + DT), sama dengan Monitoring Karu.
  */
@@ -103,10 +104,11 @@ class ScheduleExport
     {
         $headers = [
             'B' => 'TANGGAL', 'C' => 'AREA', 'D' => 'CUSTOMER', 'E' => 'PROSES', 'F' => 'WORK CENTER', 'G' => 'NO PRO', 'H' => 'KODE MATERIAL',
-            'I' => 'PS', 'J' => 'SPEC', 'K' => 'D', 'L' => 'T', 'M' => 'L', 'N' => 'Start', 'O' => 'Finish', 'P' => 'STD PC/JAM', 'Q' => 'Bahan LT',
-            'R' => 'PLANNING', 'S' => 'TOTAL STD', 'T' => 'ACT/JAM (CT)', 'U' => 'ACT/PLAN', 'V' => 'ACT/STD%', 'W' => 'CT%',
-            'X' => 'OK', 'Y' => 'NC', 'Z' => 'NG', 'AA' => 'TOTAL PC', 'AB' => 'JK', 'AC' => 'CT', 'AD' => 'SU & DT', 'AE' => 'SU', 'AF' => 'DT',
-            'AG' => 'INPUT KARU',
+            'I' => 'PS', 'J' => 'SPEC', 'K' => 'D', 'L' => 'T', 'M' => 'L', 'N' => 'PLANNING PCS', 'O' => 'PLANNING KG', 'P' => 'Bahan LT',
+            'Q' => 'SET UP', 'R' => 'JAM KERJA', 'S' => 'REMARKS', 'T' => 'TOTAL JAM', 'U' => 'PCS / JAM',
+            'V' => 'TOTAL STD', 'W' => 'ACT/JAM (CT)', 'X' => 'ACT/PLAN', 'Y' => 'ACT/STD%', 'Z' => 'CT%',
+            'AA' => 'OK', 'AB' => 'NC', 'AC' => 'NG', 'AD' => 'TOTAL PC', 'AE' => 'JK', 'AF' => 'CT', 'AG' => 'SU & DT', 'AH' => 'SU', 'AI' => 'DT',
+            'AJ' => 'INPUT KARU',
         ];
         $this->title($ws, 'SCHEDULE PRODUKSI & ACTUAL INPUT KARU', $from, $to);
         $this->header($ws, $headers);
@@ -143,51 +145,57 @@ class ScheduleExport
             is_numeric($s->diameter_mm) ? $ws->setCellValue("K{$row}", (float) $s->diameter_mm) : $this->text($ws, "K{$row}", $s->diameter_mm);
             $ws->setCellValue("L{$row}", $s->thickness_mm);
             $ws->setCellValue("M{$row}", $s->length_mm);
-            $ws->setCellValue("N{$row}", $s->start_at ? ExcelDate::PHPToExcel($s->start_at) : null);
-            $ws->setCellValue("O{$row}", $s->finish_at ? ExcelDate::PHPToExcel($s->finish_at) : null);
-            $ws->setCellValue("P{$row}", $s->std_per_hour);
-            $this->text($ws, "Q{$row}", $s->material_lt);
-            $ws->setCellValue("R{$row}", $s->planned_qty);
+            $ws->setCellValue("N{$row}", $s->planned_qty);
+            $ws->setCellValue("O{$row}", $s->planned_kg);
+            $this->text($ws, "P{$row}", $s->material_lt);
+            $ws->setCellValue("Q{$row}", $s->setup_time);
+            $ws->setCellValue("R{$row}", $s->work_time);
+            $this->text($ws, "S{$row}", $s->remarks);
+            $ws->setCellValue("T{$row}", $s->total_hours);
+            $ws->setCellValue("U{$row}", $s->std_per_hour);
 
-            $this->formula($ws, "S{$row}", "=IF(OR(P{$row}=\"\",AC{$row}=\"\"),\"\",P{$row}/60*AC{$row})");
-            $this->formula($ws, "T{$row}", "=IFERROR(AA{$row}/AC{$row}*60,\"\")");
-            $this->formula($ws, "U{$row}", "=IFERROR(AA{$row}/R{$row},\"\")");
-            $this->formula($ws, "V{$row}", "=IFERROR(AA{$row}/S{$row},\"\")");
-            $this->formula($ws, "W{$row}", "=IFERROR(AC{$row}/AB{$row},\"\")");
+            $this->formula($ws, "V{$row}", "=IF(OR(U{$row}=\"\",AF{$row}=\"\"),\"\",U{$row}/60*AF{$row})");
+            $this->formula($ws, "W{$row}", "=IFERROR(AD{$row}/AF{$row}*60,\"\")");
+            $this->formula($ws, "X{$row}", "=IFERROR(AD{$row}/N{$row},\"\")");
+            $this->formula($ws, "Y{$row}", "=IFERROR(AD{$row}/V{$row},\"\")");
+            $this->formula($ws, "Z{$row}", "=IFERROR(AF{$row}/AE{$row},\"\")");
             if ($actual->isNotEmpty()) {
                 $this->actualCells($ws, $row, $actual);
-                $this->text($ws, "AG{$row}", $actual->map(fn ($r) => 'S'.$r->shift.' '.$r->karu)->unique()->join(', '));
+                $this->text($ws, "AJ{$row}", $actual->map(fn ($r) => 'S'.$r->shift.' '.$r->karu)->unique()->join(', '));
             }
-            $this->formula($ws, "AA{$row}", "=IF(COUNT(X{$row}:Z{$row})=0,\"\",SUM(X{$row}:Z{$row}))");
-            $this->formula($ws, "AD{$row}", "=IF(COUNT(AE{$row}:AF{$row})=0,\"\",AE{$row}+AF{$row})");
+            $this->formula($ws, "AD{$row}", "=IF(COUNT(AA{$row}:AC{$row})=0,\"\",SUM(AA{$row}:AC{$row}))");
+            $this->formula($ws, "AG{$row}", "=IF(COUNT(AH{$row}:AI{$row})=0,\"\",AH{$row}+AI{$row})");
             $row++;
         }
-        $this->finish($ws, $row - 1, 'AG', [
-            'B' => 'dd/mm/yyyy', 'N' => 'dd/mm/yyyy hh:mm', 'O' => 'dd/mm/yyyy hh:mm', 'K' => '0.##', 'L' => '0.##', 'M' => '0.##',
-            'P' => '#,##0', 'R' => '#,##0', 'S' => '#,##0', 'T' => '#,##0', 'U' => '0%', 'V' => '0%', 'W' => '0%',
-            'X' => '#,##0', 'Y' => '#,##0', 'Z' => '#,##0', 'AA' => '#,##0', 'AB' => '#,##0', 'AC' => '#,##0', 'AD' => '#,##0', 'AE' => '#,##0', 'AF' => '#,##0',
-        ], ['S', 'AF']);
+        $this->finish($ws, $row - 1, 'AJ', [
+            'B' => 'dd/mm/yyyy', 'K' => '0.##', 'L' => '0.##', 'M' => '0.##',
+            'N' => '#,##0', 'O' => '#,##0.##', 'Q' => '#,##0.##', 'R' => '#,##0.##', 'T' => '#,##0.##', 'U' => '#,##0',
+            'V' => '#,##0', 'W' => '#,##0', 'X' => '0%', 'Y' => '0%', 'Z' => '0%',
+            'AA' => '#,##0', 'AB' => '#,##0', 'AC' => '#,##0', 'AD' => '#,##0', 'AE' => '#,##0', 'AF' => '#,##0', 'AG' => '#,##0', 'AH' => '#,##0', 'AI' => '#,##0',
+        ], ['V', 'AI']);
 
         // baris 4: total yang mengikuti filter Excel (SUBTOTAL), rasio dari totalnya, seperti template
         $last = max(self::FIRST_ROW, $row - 1);
-        foreach (['R', 'S', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF'] as $col) {
+        foreach (['N', 'O', 'V', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI'] as $col) {
             $this->formula($ws, "{$col}4", "=SUBTOTAL(9,{$col}".self::FIRST_ROW.":{$col}{$last})");
         }
-        $this->formula($ws, 'T4', '=IFERROR(AA4/AC4*60,"")');
-        $this->formula($ws, 'U4', '=IFERROR(AA4/R4,"")');
-        $this->formula($ws, 'V4', '=IFERROR(AA4/S4,"")');
-        $this->formula($ws, 'W4', '=IFERROR(AC4/AB4,"")');
-        $this->text($ws, 'Q4', 'TOTAL');
-        $ws->getStyle('Q4:AF4')->getFont()->setBold(true);
-        $ws->getStyle('R4:T4')->getNumberFormat()->setFormatCode('#,##0');
-        $ws->getStyle('U4:W4')->getNumberFormat()->setFormatCode('0%');
-        $ws->getStyle('X4:AF4')->getNumberFormat()->setFormatCode('#,##0');
+        $this->formula($ws, 'W4', '=IFERROR(AD4/AF4*60,"")');
+        $this->formula($ws, 'X4', '=IFERROR(AD4/N4,"")');
+        $this->formula($ws, 'Y4', '=IFERROR(AD4/V4,"")');
+        $this->formula($ws, 'Z4', '=IFERROR(AF4/AE4,"")');
+        $this->text($ws, 'M4', 'TOTAL');
+        $ws->getStyle('M4:AI4')->getFont()->setBold(true);
+        $ws->getStyle('N4')->getNumberFormat()->setFormatCode('#,##0');
+        $ws->getStyle('O4')->getNumberFormat()->setFormatCode('#,##0.##');
+        $ws->getStyle('V4:W4')->getNumberFormat()->setFormatCode('#,##0');
+        $ws->getStyle('X4:Z4')->getNumberFormat()->setFormatCode('0%');
+        $ws->getStyle('AA4:AI4')->getNumberFormat()->setFormatCode('#,##0');
 
         foreach (['B' => 11, 'C' => 9, 'D' => 28, 'E' => 10, 'F' => 11, 'G' => 14, 'H' => 22, 'I' => 7, 'J' => 12, 'K' => 7, 'L' => 6, 'M' => 8,
-            'N' => 15, 'O' => 15, 'P' => 9, 'Q' => 10, 'R' => 10, 'AG' => 30] as $col => $w) {
+            'N' => 10, 'O' => 10, 'P' => 10, 'Q' => 8, 'R' => 9, 'S' => 20, 'T' => 9, 'U' => 9, 'AJ' => 30] as $col => $w) {
             $ws->getColumnDimension($col)->setWidth($w);
         }
-        foreach (['S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF'] as $col) {
+        foreach (['V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE', 'AF', 'AG', 'AH', 'AI'] as $col) {
             $ws->getColumnDimension($col)->setWidth(9);
         }
         $ws->getColumnDimension('A')->setWidth(2);
@@ -271,13 +279,13 @@ class ScheduleExport
         $work = $sum('working_minutes');
         $su = $sum('su');
         $dt = $sum('dt');
-        $ws->setCellValue("X{$row}", $sum('ok_qty'));
-        $ws->setCellValue("Y{$row}", $sum('nc_qty'));
-        $ws->setCellValue("Z{$row}", $sum('second_grade_qty'));
-        $ws->setCellValue("AB{$row}", $work);
-        $ws->setCellValue("AC{$row}", (int) $actual->sum(fn ($r) => max(0, (int) $r->working_minutes - (int) $r->su - (int) $r->dt)));
-        $ws->setCellValue("AE{$row}", $su);
-        $ws->setCellValue("AF{$row}", $dt);
+        $ws->setCellValue("AA{$row}", $sum('ok_qty'));
+        $ws->setCellValue("AB{$row}", $sum('nc_qty'));
+        $ws->setCellValue("AC{$row}", $sum('second_grade_qty'));
+        $ws->setCellValue("AE{$row}", $work);
+        $ws->setCellValue("AF{$row}", (int) $actual->sum(fn ($r) => max(0, (int) $r->working_minutes - (int) $r->su - (int) $r->dt)));
+        $ws->setCellValue("AH{$row}", $su);
+        $ws->setCellValue("AI{$row}", $dt);
     }
 
     private function title(Worksheet $ws, string $title, string $from, string $to): void

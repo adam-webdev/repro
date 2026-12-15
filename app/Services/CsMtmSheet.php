@@ -6,18 +6,19 @@ use App\Models\Machine;
 
 /**
  * Check sheet incoming CS MTM (01/CS/MTM/I/2023, lembar "CONTOH CHECK SHEET (6)" di resources/templates/cs-mtm.xlsx)
- * untuk mesin EXSW: STEM, STEERING K0JA. Karu mengisi kolom J–U kertas: hasil ukur 1–5 (angka desimal) + judge OK / NG
+ * untuk mesin EXSW: STEM, STEERING K0JA. Karu mengisi kolom J–U kertas: satu hasil ukur (angka desimal, kolom "1") + judge OK / NG
  * untuk setiap titik item 1–10 (wajib), dan judge item appearance 11–15 (opsional).
  *
  * Disimpan di evaluation_checks.check_sheet:
- * ['dimension' => ['1ac' => ['values' => [26.5, …5 angka], 'judge' => 'OK'], …], 'appearance' => ['11' => 'OK' | 'NG' | null, …]]
+ * ['dimension' => ['1ac' => ['values' => [26.5], 'judge' => 'OK'], …], 'appearance' => ['11' => 'OK' | 'NG' | null, …]]
  */
 class CsMtmSheet
 {
     /** Jenis mesin (config production.machine_types) yang memakai check sheet ini. */
     public const MACHINE_TYPE = 'exs';
 
-    public const SAMPLES = 5;
+    /** Jumlah hasil ukur per titik (kertas menyediakan 5 kolom, pabrik cukup mengisi 1). */
+    public const SAMPLES = 1;
 
     public const JUDGES = ['OK', 'NG'];
 
@@ -99,9 +100,15 @@ class CsMtmSheet
         return trim($row['no'].' '.$row['item'].' '.$row['point']);
     }
 
+    /** Label satu hasil ukur, mis. "1 OD Swaging a-c" (atau "… no. 2" bila lebih dari satu sampel). */
+    private static function sampleLabel(array $row, int $n): string
+    {
+        return self::rowLabel($row).(self::SAMPLES > 1 ? ' no. '.($n + 1) : '');
+    }
+
     /**
      * Periksa isian check sheet; kunci error relatif ke $prefix (mis. "checks.0.check_sheet").
-     * Item 1–10: kelima hasil ukur wajib angka desimal ≥ 0 (maks. 2 angka di belakang koma) dan judge wajib OK / NG.
+     * Item 1–10: hasil ukur wajib angka desimal ≥ 0 (maks. 2 angka di belakang koma) dan judge wajib OK / NG.
      * Appearance 11–15: judge opsional, bila diisi harus OK / NG.
      *
      * @return array<string, string>
@@ -120,11 +127,11 @@ class CsMtmSheet
                 $v = $values[$n] ?? null;
                 $v = is_string($v) ? str_replace(',', '.', trim($v)) : $v;
                 if ($v === null || $v === '') {
-                    $errors[$key] = self::rowLabel($row).' no. '.($n + 1).' wajib diisi.';
+                    $errors[$key] = self::sampleLabel($row, $n).' wajib diisi.';
                 } elseif (! is_numeric($v) || ! preg_match('/^\d+(\.\d{1,2})?$/', (string) $v)) {
-                    $errors[$key] = self::rowLabel($row).' no. '.($n + 1).' harus angka desimal ≥ 0, maks. 2 angka di belakang koma (mis. 26,45).';
+                    $errors[$key] = self::sampleLabel($row, $n).' harus angka desimal ≥ 0, maks. 2 angka di belakang koma (mis. 26,45).';
                 } elseif ((float) $v > self::MAX_VALUE) {
-                    $errors[$key] = self::rowLabel($row).' no. '.($n + 1).' maksimal '.self::MAX_VALUE.'.';
+                    $errors[$key] = self::sampleLabel($row, $n).' maksimal '.self::MAX_VALUE.'.';
                 }
             }
             if (! in_array($entry['judge'] ?? null, self::JUDGES, true)) {
@@ -196,7 +203,7 @@ class CsMtmSheet
         return $ng ? 'NG: '.implode(', ', $ng) : 'OK semua';
     }
 
-    /** Semua isian dalam satu teks (untuk riwayat perubahan), mis. "1 OD Swaging a-c: 26,5/26,4/26,5/26,5/26,6 OK; …". */
+    /** Semua isian dalam satu teks (untuk riwayat perubahan), mis. "1 OD Swaging a-c: 26,5 OK; …". */
     public static function auditText(?array $sheet): ?string
     {
         if (! $sheet) {

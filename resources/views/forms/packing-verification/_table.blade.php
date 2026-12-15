@@ -2,8 +2,10 @@
     Tabel Verifikasi Quantity Hasil Packing, kolom mengikuti lembar PRD/PP/27.
     $forms    : koleksi PackingVerification (items.customer & jumlah foto ikut dimuat)
     $withHead : true = tampilkan kolom form (shift, karu, aksi) di depan baris box
+    $selectIds: (opsional) id yang boleh diceklis untuk hapus banyak; kolom ceklis hanya tampil bila diisi
 --}}
 @php
+    $selectIds ??= null;
     $int = fn ($v) => $v === null ? '–' : number_format((int) $v, 0, ',', '.');
     $isAdmin = auth()->user()->role !== 'karu';
     $shafts = \App\Models\PackingVerificationItem::SHAFTS;
@@ -12,6 +14,8 @@
     <table class="tbl">
         <thead>
             <tr>
+                @if ($selectIds?->isNotEmpty())<th class="w-8" rowspan="2"><input type="checkbox" class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih semua"
+                    :checked="selected.length === all.length" @change="selected = $event.target.checked ? [...all] : []"></th>@endif
                 @if ($withHead)
                     <th rowspan="2">Shift</th>
                     @if ($isAdmin)<th rowspan="2">Karu</th>@endif
@@ -29,9 +33,13 @@
         @foreach ($forms as $f)
             @foreach ($f->items as $j => $it)
                 <tr>
+                    @if ($selectIds?->isNotEmpty() && $j === 0)
+                        <td rowspan="{{ $f->items->count() }}" class="align-top">@if ($selectIds->contains((string) $f->id))<input type="checkbox" form="bulk-delete" name="ids[]" value="{{ $f->id }}" x-model="selected"
+                            class="w-4 h-4 align-middle" style="accent-color:var(--accent)" aria-label="Pilih form shift {{ $f->shift }}">@endif</td>
+                    @endif
                     @if ($withHead && $j === 0)
                         @php $span = $f->items->count(); @endphp
-                        <td rowspan="{{ $span }}" class="font-medium align-top">Shift {{ $f->shift }}</td>
+                        <td rowspan="{{ $span }}" class="font-medium align-top">Shift {{ $f->shift }}@if ($f->machine)<span class="block text-[11.5px] font-normal" style="color:var(--muted)">{{ $f->machine->code }}</span>@endif</td>
                         @if ($isAdmin)<td rowspan="{{ $span }}" class="align-top">{{ $f->karuLabel() }}</td>@endif
                     @endif
                     <td class="num">{{ $it->seq }}</td>

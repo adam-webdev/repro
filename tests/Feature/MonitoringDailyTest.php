@@ -32,6 +32,58 @@ class MonitoringDailyTest extends TestCase
         }
     }
 
+    public function test_machine_card_breaks_down_setup_and_downtime_per_pro_across_shifts(): void
+    {
+        $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
+        $admin = User::create(['name' => 'Admin', 'username' => 'adm1', 'password' => 'rahasia123', 'role' => 'produksi', 'is_active' => true]);
+        $m503 = Machine::create(['code' => 'CUTC-503', 'type' => 'CUTC']);
+        $dt = FormOption::create(['group' => 'dt', 'label' => 'Ganti Mata Pisau']);
+        $setup = FormOption::create(['group' => 'setup', 'label' => 'Ganti Panjang']);
+        $bongkar = FormOption::create(['group' => 'bongkar', 'label' => 'Bongkar Pasang Cekam']);
+        $customer = DB::table('customers')->insertGetId(['name' => 'RINNAI INDONESIA', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('production_schedules')->insert(['schedule_date' => '2026-11-20', 'order_no' => '500000451041', 'customer_id' => $customer, 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
+
+        // PRO 451041 lanjut ke shift 2 (digabung), PRO 451529 tanpa problem, satu baris tanpa No. PRO
+        $this->form('2026-11-20', 1, [
+            ['machine_id' => $m503->id, 'order_no' => '500000451041', 'working_minutes' => 240, 'ok_qty' => 500, 'problems' => [
+                ['kind' => 'setup', 'form_option_id' => $setup->id, 'minutes' => 20],
+                ['kind' => 'dt', 'form_option_id' => $dt->id, 'minutes' => 15],
+            ]],
+            ['machine_id' => $m503->id, 'order_no' => '500000451529', 'working_minutes' => 240, 'ok_qty' => 900],
+        ]);
+        $this->form('2026-11-20', 2, [
+            ['machine_id' => $m503->id, 'order_no' => '500000451041', 'working_minutes' => 240, 'ok_qty' => 300, 'second_grade_qty' => 10, 'problems' => [
+                ['kind' => 'bongkar', 'form_option_id' => $bongkar->id, 'minutes' => 10],
+                ['kind' => 'dt', 'form_option_id' => $dt->id, 'minutes' => 5],
+            ]],
+            ['machine_id' => $m503->id, 'order_no' => null, 'working_minutes' => 60, 'ok_qty' => 50, 'problems' => [['kind' => 'dt', 'form_option_id' => null, 'other_text' => 'Tunggu forklift', 'minutes' => 40]]],
+        ]);
+
+        $card = $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-11-20')->assertOk()->json('machines.0');
+        $pros = $card['pros'];
+
+        // urut dari menit Set Up + DT terbesar: 451041 (20 + 10 SU, 15 + 5 DT = 50) > tanpa PRO (40) > 451529 (0)
+        $this->assertSame(['500000451041', null, '500000451529'], array_column($pros, 'order_no'));
+        $this->assertSame(['RINNAI INDONESIA', [1, 2], 810, 480, 30, 2, 20, 2, 10], [$pros[0]['customer'], $pros[0]['shifts'], $pros[0]['pcs'],
+            $pros[0]['working_minutes'], $pros[0]['setup_minutes'], $pros[0]['setup_freq'], $pros[0]['dt_minutes'], $pros[0]['dt_freq'], $pros[0]['loss_pct']]); // % = 50 ÷ 480 mnt
+        $this->assertSame(['kind' => 'dt', 'name' => 'Ganti Mata Pisau', 'minutes' => 20, 'freq' => 2], $pros[0]['reasons'][0]);
+        $this->assertSame([0, 40, 'Lainnya: Tunggu forklift'], [$pros[1]['setup_minutes'], $pros[1]['dt_minutes'], $pros[1]['reasons'][0]['name']]);
+        $this->assertSame([0, 0, null], [$pros[2]['setup_minutes'], $pros[2]['dt_minutes'], $pros[2]['customer']]);
+        // jumlah per PRO = angka kartu mesin
+        $this->assertSame([$card['setup_minutes'], $card['downtime_minutes'], $card['pcs']],
+            [array_sum(array_column($pros, 'setup_minutes')), array_sum(array_column($pros, 'dt_minutes')), array_sum(array_column($pros, 'pcs'))]);
+
+        // karu pengisi per shift tampil untuk supervisor; karu sendiri tidak menerima nama karu
+        $this->assertSame([['shift' => 1, 'name' => 'Karu'], ['shift' => 2, 'name' => 'Karu']], $pros[0]['karus']);
+        $forKaru = $this->actingAs($this->karu)->getJson('/forms/monitoring/data?date=2026-11-20')->assertOk()->json('machines.0.pros.0');
+        $this->assertArrayNotHasKey('karus', $forKaru);
+        $this->assertSame([1, 2], $forKaru['shifts']);
+
+        // filter shift ikut: shift 1 saja → hanya isian shift 1
+        $shift1 = $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-11-20&shift=1')->json('machines.0.pros');
+        $this->assertSame([['500000451041', 20, 15], ['500000451529', 0, 0]], array_map(fn ($r) => [$r['order_no'], $r['setup_minutes'], $r['dt_minutes']], $shift1));
+    }
+
     public function test_monitoring_daily_numbers_come_from_karu_production_forms(): void
     {
         $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);

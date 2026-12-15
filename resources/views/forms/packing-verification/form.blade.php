@@ -6,6 +6,7 @@
             'maxRows' => \App\Models\PackingVerificationItem::MAX_ROWS,
             'maxColumns' => \App\Models\PackingVerificationItem::MAX_COLUMNS,
         ],
+        'processMachines' => $machines = \App\Models\Machine::forProcess('packing'),
         'payload' => $payload,
         'today' => now()->toDateString(),
         'action' => $form ? route('forms.packing-verification.update', $form) : route('forms.packing-verification.store'),
@@ -21,13 +22,13 @@
 <div class="karu max-w-5xl mx-auto space-y-4" x-data="packingVerificationForm(@js($cfg))">
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Form Verifikasi Quantity Hasil Packing · PRD/PP/27</div>
 
-    @include('forms._header', ['form' => $form, 'areas' => collect(), 'noArea' => true, 'noPerson' => true])
+    @include('forms._header', ['form' => $form, 'areas' => collect(), 'noArea' => true, 'noPerson' => true, 'processMachines' => $machines, 'processMachineLabel' => config('production.process_machines.packing.label')])
 
     <div class="card card-pad !py-3 text-[12.5px] flex items-start gap-1.5" style="color:var(--ink-2)">
         <x-icon name="info" :size="14" class="mt-0.5 shrink-0" />
         <span>
             <b>Kolom bertanda * wajib diisi.</b> Satu baris = satu box. PRO tidak wajib; bila PRO dipilih dari schedule, customer &amp; ukuran terisi otomatis.
-            <b>Row × column</b> = isi 1 shaft (column selang-seling ditulis mis. <b>29/28</b>). <b>Shaft</b> A–E = susunan shaft pertama s/d kelima,
+            <b>Row × column</b> = isi 1 shaft; pilih <b>pola susunan</b> Sama atau Ganjil-genap (mis. row ganjil 24, row genap 23) dan lihat gambarnya di Visual susunan. <b>Shaft</b> A–E = susunan shaft pertama s/d kelima,
             <b>unset</b> = sisa di shaft teratas yang belum penuh, <b>pinggir</b> = pipa di luar row, column &amp; shaft.
             <b>Qty</b> dihitung otomatis. Foto box wajib, meliputi kondisi packaging, label &amp; susunan packing.
         </span>
@@ -69,24 +70,38 @@
 
                 {{-- susunan: row × column = isi 1 shaft --}}
                 <div class="rounded-xl p-3 space-y-3" style="background:var(--surface-2)">
-                    <div class="grid grid-cols-2 sm:grid-cols-[1fr_1fr_2fr] gap-3 items-end">
-                        <label class="block min-w-0">
-                            <span class="label">Row *</span>
+                    <div class="grid grid-cols-2 gap-3 items-start">
+                        <label class="block min-w-0 col-span-2 sm:col-span-1">
+                            <span class="label">Row * <span class="font-normal" style="color:var(--muted)">(jumlah baris)</span></span>
                             <input type="number" inputmode="numeric" min="1" :max="cfg.maxRows" class="input w-full" x-model="it.rows" @input="refillShafts(it)"
                                    :class="err(`items.${i}.rows`) && 'is-invalid'" :data-error="err(`items.${i}.rows`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.rows`)"></span>
                         </label>
+                        <div class="min-w-0 col-span-2 sm:col-span-1 order-first sm:order-none">
+                            <span class="label">Pola susunan *</span>
+                            <div class="seg w-full" role="radiogroup" aria-label="Pola susunan">
+                                <button type="button" class="flex-1 whitespace-nowrap" role="radio" :aria-checked="it.pattern === 'sama'" :class="it.pattern === 'sama' && 'on'" @click="setPattern(it, 'sama')">Sama</button>
+                                <button type="button" class="flex-1 whitespace-nowrap" role="radio" :aria-checked="it.pattern === 'selang'" :class="it.pattern === 'selang' && 'on'" @click="setPattern(it, 'selang')">Ganjil-genap</button>
+                            </div>
+                            <span class="field-err"></span>
+                        </div>
                         <label class="block min-w-0">
-                            <span class="label">Column *</span>
-                            <input type="text" inputmode="numeric" class="input w-full" x-model="it.columns" maxlength="15" placeholder="16 / 29/28"
-                                   @input="it.columns = $event.target.value.replace(/[^\d\/]/g, ''); $event.target.value = it.columns; refillShafts(it)"
+                            <span class="label" x-text="it.pattern === 'selang' ? 'Column ganjil * (row 1, 3, 5…)' : 'Column * (pipa per row)'"></span>
+                            <input type="number" inputmode="numeric" min="1" :max="cfg.maxColumns" class="input w-full" x-model="it.col_odd" @input="syncColumns(it)" placeholder="mis. 24"
                                    :class="err(`items.${i}.columns`) && 'is-invalid'" :data-error="err(`items.${i}.columns`) ? 1 : null">
-                            <span class="field-err" x-text="err(`items.${i}.columns`)"></span>
                         </label>
-                        <div class="col-span-2 sm:col-span-1 text-[13px] pb-2.5" style="color:var(--ink-2)">
-                            <span x-show="perShaft(it)">Isi 1 shaft = <b class="tabular-nums" x-text="nfmt(perShaft(it)) + ' pcs'"></b>
-                                <span x-show="String(it.columns).includes('/')" style="color:var(--muted)" x-text="'(selang-seling ' + it.columns + ')'"></span></span>
-                            <span x-show="!perShaft(it)" style="color:var(--muted)">Isi row &amp; column untuk menghitung isi 1 shaft.</span>
+                        <label class="block min-w-0" x-show="it.pattern === 'selang'">
+                            <span class="label">Column genap * (row 2, 4, 6…)</span>
+                            <input type="number" inputmode="numeric" min="1" :max="cfg.maxColumns" class="input w-full" x-model="it.col_even" @input="syncColumns(it)" placeholder="mis. 23"
+                                   :class="err(`items.${i}.columns`) && 'is-invalid'">
+                        </label>
+                        <div class="col-span-2 -mt-1">
+                            <span class="field-err" x-text="err(`items.${i}.columns`)"></span>
+                            <div class="text-[13px]" style="color:var(--ink-2)">
+                                <span x-show="perShaft(it)">Isi 1 shaft = <b class="tabular-nums" x-text="nfmt(perShaft(it)) + ' pcs'"></b>
+                                    <span style="color:var(--muted)" x-text="patternText(it)"></span></span>
+                                <span x-show="!perShaft(it)" style="color:var(--muted)">Isi row &amp; column untuk menghitung isi 1 shaft.</span>
+                            </div>
                         </div>
                     </div>
 
@@ -109,6 +124,26 @@
                             @endforeach
                         </div>
                         <span class="field-err" x-text="{{ collect($shafts)->map(fn ($c) => "err(`items.\${i}.$c`)")->join(' || ') }}"></span>
+                    </div>
+
+                    {{-- visual susunan pipa per shaft: row ganjil kuning, row genap biru; lingkaran kosong = belum terisi --}}
+                    <div x-show="perShaft(it)" x-cloak class="rounded-xl p-3 space-y-2" style="background:var(--surface);border:1px solid var(--border)">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <span class="label !mb-0">Visual susunan</span>
+                            <div class="seg">
+                                <template x-for="(key, idx) in shaftKeys" :key="key">
+                                    <button type="button" :class="viewShaft(it) === idx && 'on'" @click="it.view_shaft = idx"
+                                            :style="!num(it[key]) && viewShaft(it) !== idx ? 'opacity:.45' : ''" x-text="'ABCDE'[idx]" :aria-label="'Lihat shaft ' + 'ABCDE'[idx]"></button>
+                                </template>
+                            </div>
+                            <span class="text-[12px] flex items-center gap-3 ml-auto" style="color:var(--muted)">
+                                <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-full" style="background:#eab308"></span>Row ganjil</span>
+                                <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-full" style="background:#2563eb"></span>Row genap</span>
+                                <span class="flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-full" style="border:1.5px solid var(--muted)"></span>Kosong</span>
+                            </span>
+                        </div>
+                        <div class="text-[13px]" x-text="shaftCaption(it)"></div>
+                        <div class="overflow-auto max-h-[420px]" x-html="shaftSvg(it)"></div>
                     </div>
 
                     <div class="grid grid-cols-3 gap-3">

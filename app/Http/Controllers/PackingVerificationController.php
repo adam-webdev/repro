@@ -34,7 +34,7 @@ class PackingVerificationController extends Controller
             'date' => Carbon::parse($date),
             'forms' => PackingVerification::query()->whereDate('form_date', $date)
                 ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
-                ->with(['user', 'items.customer', 'items' => fn ($q) => $q->withCount('attachments')])
+                ->with(['user', 'machine:id,code', 'items.customer', 'items' => fn ($q) => $q->withCount('attachments')])
                 ->orderBy('shift')->orderBy('id')->get(),
             'canCreate' => $user->hasRole('karu'),
         ]);
@@ -78,7 +78,7 @@ class PackingVerificationController extends Controller
     public function show(Request $request, PackingVerification $form): View
     {
         $this->authorizeView($request, $form);
-        $form->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer', 'items.attachments']);
+        $form->load(['user.employee', 'creator', 'updater', 'substituteFor', 'items.customer', 'items.attachments', 'machine:id,code']);
 
         return view('forms.packing-verification.show', [
             'form' => $form,
@@ -100,6 +100,7 @@ class PackingVerificationController extends Controller
             'payload' => [
                 'form_date' => $form->form_date->toDateString(),
                 'shift' => $form->shift,
+                'machine_id' => $form->machine_id,
                 'substitute_for_id' => $form->substitute_for_id,
                 'items' => $form->items->map(fn (PackingVerificationItem $it) => [
                     'customer' => $it->customer?->name, 'order_no' => $it->order_no, 'material_code' => $it->material_code,
@@ -129,6 +130,26 @@ class PackingVerificationController extends Controller
         $this->service->delete($request, $form);
 
         return redirect($back)->with('success', 'Form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
+    }
+
+    /** Hapus beberapa form sekaligus (ceklis di halaman tanggal), lalu kembali ke halaman tanggal itu. */
+    public function destroyMany(Request $request): RedirectResponse
+    {
+        $data = $request->validate(
+            ['ids' => ['required', 'array', 'max:100'], 'ids.*' => ['integer', 'distinct']],
+            ['ids.required' => 'Pilih minimal satu form yang akan dihapus.'],
+        );
+        $forms = PackingVerification::whereIn('id', $data['ids'])->get();
+        abort_if($forms->isEmpty(), 404);
+        abort_if($forms->contains(fn (PackingVerification $form) => ! KaruFormService::canEdit($request->user(), $form)), 403,
+            'Anda hanya bisa menghapus form yang Anda input sendiri.');
+
+        $back = $this->dayUrl($forms->first());
+        foreach ($forms as $form) {
+            $this->service->delete($request, $form);
+        }
+
+        return redirect($back)->with('success', $forms->count().' form dihapus. Riwayatnya tetap tersimpan di log aktivitas.');
     }
 
     private function download(Spreadsheet $book, string $filename): StreamedResponse

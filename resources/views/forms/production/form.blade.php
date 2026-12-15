@@ -1,6 +1,8 @@
 <x-layouts.app :title="$form ? 'Edit Form Rekapan' : 'Isi Form Rekapan'">
 @php
     $areas = \App\Models\Area::orderBy('name')->get(['id', 'name']);
+    // dari kartu area (atau edit form ber-area): area dikunci, dropdown area tidak ditampilkan
+    $fixedArea = $areas->firstWhere('id', $form ? $form->area_id : ($defaults['area_id'] ?? null));
     $cfg = [
         'config' => $config,
         'payload' => $payload,
@@ -11,17 +13,18 @@
         'scheduleUrl' => route('schedules.search'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
+        'fixedAreaId' => $fixedArea?->id,
     ];
 @endphp
 <div class="karu max-w-3xl mx-auto space-y-4" x-data="productionForm(@js($cfg))">
 
-    @include('forms._header', ['form' => $form, 'areas' => $areas])
+    @include('forms._header', ['form' => $form, 'areas' => $areas, 'fixedArea' => $fixedArea])
 
     <div class="alert alert-info text-[13px]">
         <x-icon name="info" :size="16" />
         <span>Kolom bertanda <b>*</b> wajib diisi. Yang boleh dikosongkan hanya <b>Reject</b>, <b>Hasil NC</b> dan foto (opsional); bila Reject diisi, <b>keterangan reject</b> wajib, bila Hasil NC diisi, <b>keterangan NC</b> wajib. <b>Keterangan</b> (penjelasan &amp; penyelesaian reject / NC) selalu wajib.
             Hasil OK boleh kurang atau lebih dari qty planning; tanggal paling lama <b>{{ config('production.karu_backdate_days') }} hari ke belakang</b>.
-            <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Productivity di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
+            <b>Start jam &amp; qty planning</b> (jam terisi jam sekarang WIB, bisa diubah) dipakai untuk Actual / Plan di Monitoring Karu. Set Up / Bongkar / Downtime diisi bila ada, dan total menitnya maksimal <b>waktu kerja − cutting time</b>.</span>
     </div>
 
     <template x-for="(it, i) in f.items" :key="i">
@@ -134,16 +137,6 @@
                 <div class="space-y-3">
                     <div class="text-[12px] font-semibold uppercase tracking-wider" style="color:var(--muted)">Pencapaian produksi</div>
                     <div class="grid grid-cols-2 gap-3">
-                        <label class="block">
-                            <span class="label">Std output (pcs/jam) *</span>
-                            <input type="number" inputmode="decimal" min="0" step="any" class="input" x-model="it.std_output" :class="err(`items.${i}.std_output`) && 'is-invalid'" :data-error="err(`items.${i}.std_output`) ? 1 : null">
-                            <span class="field-err" x-text="err(`items.${i}.std_output`)"></span>
-                        </label>
-                        <label class="block">
-                            <span class="label">Act output (pcs/jam) *</span>
-                            <input type="number" inputmode="decimal" min="0" step="any" class="input" x-model="it.act_output" :class="err(`items.${i}.act_output`) && 'is-invalid'" :data-error="err(`items.${i}.act_output`) ? 1 : null">
-                            <span class="field-err" x-text="err(`items.${i}.act_output`)"></span>
-                        </label>
                         <label class="block col-span-2">
                             <span class="label">Hasil OK (pcs) *</span>
                             <input type="number" inputmode="numeric" min="0" step="any" class="input" x-model="it.ok_qty" :class="err(`items.${i}.ok_qty`) && 'is-invalid'" :data-error="err(`items.${i}.ok_qty`) ? 1 : null">
@@ -172,6 +165,23 @@
                                    :class="err(`items.${i}.nc_reason`) && 'is-invalid'" :data-error="err(`items.${i}.nc_reason`) ? 1 : null">
                             <span class="field-err" x-text="err(`items.${i}.nc_reason`)"></span>
                         </label>
+                        {{-- act output dihitung otomatis dari isian di atas (server menghitung ulang saat simpan) --}}
+                        <label class="block">
+                            <span class="label">Std output (pcs/jam) *</span>
+                            <input type="number" inputmode="decimal" min="0" step="any" class="input" x-model="it.std_output" :class="err(`items.${i}.std_output`) && 'is-invalid'" :data-error="err(`items.${i}.std_output`) ? 1 : null">
+                            <span class="field-err" x-text="err(`items.${i}.std_output`)"></span>
+                        </label>
+                        <div class="block">
+                            <span class="label flex items-center gap-1">Act output (pcs/jam) · otomatis
+                                <x-info-tip :title="'Rumus Act output'">
+                                    <div><b>Act output</b> = (Hasil OK + Reject + Hasil NC) ÷ Cutting time (mnt) × 60</div>
+                                    <div class="info-src">Reject &amp; Hasil NC yang kosong dihitung 0. Cutting time dari isian di atas; bila cutting time 0, act output tidak bisa dihitung.</div>
+                                </x-info-tip></span>
+                            <input class="input" readonly tabindex="-1" style="background:var(--surface-2)" :value="actOutputText(it)" placeholder="Isi cutting time & hasil dulu" aria-label="Act output (otomatis)"
+                                   :class="err(`items.${i}.act_output`) && 'is-invalid'" :data-error="err(`items.${i}.act_output`) ? 1 : null">
+                            <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="actOutput(it) !== null" x-text="actOutputHint(it)"></span>
+                            <span class="field-err" x-text="err(`items.${i}.act_output`)"></span>
+                        </div>
                         <label class="block col-span-2">
                             <span class="label">Keterangan *</span>
                             <input class="input" x-model="it.note" maxlength="255" placeholder="Penjelasan &amp; penyelesaian reject / NC, mis. Burry → mata pisau diganti"

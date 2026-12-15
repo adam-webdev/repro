@@ -1,6 +1,8 @@
 <x-layouts.app :title="$form ? 'Edit Form Daily Supervisor' : 'Isi Form Daily Supervisor'">
 @php
     $areas = \App\Models\Area::orderBy('name')->get(['id', 'name']);
+    // dari kartu area (atau edit form ber-area): area dikunci, dropdown area tidak ditampilkan
+    $fixedArea = $areas->firstWhere('id', $form ? $form->area_id : ($defaults['area_id'] ?? null));
     $cfg = [
         'config' => $config,
         'payload' => $payload,
@@ -11,6 +13,7 @@
         'scheduleUrl' => route('schedules.search'),
         'karu' => \App\Services\KaruFormService::headerContext(auth()->user(), $form),
         'defaults' => $defaults ?? null,
+        'fixedAreaId' => $fixedArea?->id,
     ];
     // Kolom ukur mengikuti lembar PDR/PP/13: OD (D1–D4), Tebal, Tinggi IB (boleh minus), Panjang (P1–P3).
     // Angka boleh diketik pakai koma, maksimal 2 angka di belakang koma.
@@ -21,7 +24,7 @@
     <div class="text-[12.5px] px-1" style="color:var(--muted)">Form Daily Supervisor Kepala Regu Area · PDR/PP/13 · diisi saat ada masalah atau sewaktu-waktu.</div>
 
     <div class="max-w-3xl">
-        @include('forms._header', ['form' => $form, 'areas' => $areas, 'areaMachines' => true])
+        @include('forms._header', ['form' => $form, 'areas' => $areas, 'areaMachines' => true, 'fixedArea' => $fixedArea])
     </div>
 
     <div class="card overflow-hidden">
@@ -29,7 +32,7 @@
             <div>
                 <div class="card-title">Detail pengecekan</div>
                 <div class="card-sub">Satu baris = satu jam cek / mesin. Centang yang sesuai, sama seperti di lembar kertas.</div>
-                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. <b>Mesin EXSW</b> otomatis memakai check sheet CS MTM: cukup isi jam cek, customer, size dan check sheet (hasil ukur 1–5 + Judge OK / NG item 1–10 wajib); jig, visual, kepatuhan, actual cutting, problem &amp; foto tidak dipakai. <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional. Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
+                <div class="text-[12.5px] mt-1 flex items-center gap-1.5" style="color:var(--ink-2)"><x-icon name="info" :size="14" /><span><b>Kolom bertanda * wajib diisi.</b> Jam cek terisi jam sekarang (WIB), ubah bila pengecekan dilakukan di jam lain. Angka ukur boleh pakai koma, maks. 2 angka di belakang koma (mis. 28,12); Tinggi IB boleh minus. P2 &amp; P3 opsional. <b>Mesin EXSW</b> otomatis memakai check sheet CS MTM: cukup isi jam cek, customer, size dan check sheet (1 hasil ukur + Judge OK / NG per titik item 1–10 wajib); jig, visual, kepatuhan, actual cutting, problem &amp; foto tidak dipakai. <b>Pengecekan visual pipa</b> wajib dicentang di setiap baris dan wajib foto langsung dengan kamera; foto lain opsional. Jika tidak ada masalah, tulis "Tidak ada" di Problem.</span></div>
             </div>
         </div>
 

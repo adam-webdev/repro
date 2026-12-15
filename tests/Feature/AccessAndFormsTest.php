@@ -65,7 +65,10 @@ class AccessAndFormsTest extends TestCase
 
         $karu = $this->makeUser('karu');
         $this->actingAs($karu)->get('/imports')->assertForbidden();
-        $this->actingAs($karu)->get('/forms/evaluasi/create')->assertOk();
+        // form baru hanya lewat kartu area: tanpa area diarahkan ke kartu area hari ini
+        $this->actingAs($karu)->get('/forms/evaluasi/create')->assertRedirect(route('forms.evaluation.day', now()->toDateString()));
+        $this->actingAs($karu)->get('/forms/evaluasi')->assertOk()
+            ->assertSee(route('forms.evaluation.day', now()->toDateString()))->assertDontSee(route('forms.evaluation.create').'"', false);
 
         $master = $this->makeUser('master');
         $this->actingAs($master)->get('/employees')->assertOk();
@@ -131,6 +134,9 @@ class AccessAndFormsTest extends TestCase
         $this->actingAs($karu)->postJson('/forms/produksi', ['form_date' => 'kemarin'] + $payload())->assertStatus(422)->assertJsonValidationErrors('form_date');
 
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['planned_qty' => -1]))->assertStatus(422)->assertJsonValidationErrors('items.0.planned_qty');
+        // act output hitungan tidak wajar (10 juta pcs ÷ 360 mnt × 60) ditolak
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload(['ok_qty' => 10000000]))->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.act_output' => 'Act output lebih dari 100.000 pcs/jam. Cek lagi Hasil OK / Reject / NC dan cutting time.']);
 
         // kolom wajib (*), termasuk keterangan; reject & NC boleh kosong (tidak dikirim di payload)
         $this->actingAs($karu)->postJson('/forms/produksi', $payload(['order_no' => null, 'dimension' => null, 'std_output' => null, 'ok_qty' => null, 'planned_start' => null, 'planned_qty' => null, 'note' => '']))
@@ -164,6 +170,8 @@ class AccessAndFormsTest extends TestCase
         $this->assertSame(4, $form->items->first()->problems()->count());
         $this->assertSame('408894', $form->items->first()->order_no);
         $this->assertSame([1200, '07:30'], [$form->items->first()->planned_qty, substr($form->items->first()->planned_start, 0, 5)]);
+        // act output dihitung server: (OK 1000 + reject 5 + NC 2) ÷ cutting 360 mnt × 60; isian act_output 170 diabaikan
+        $this->assertSame(167.83, (float) $form->items->first()->act_output);
         $this->assertDatabaseHas('production_form_problems', ['kind' => 'bongkar', 'form_option_id' => $bongkar->id, 'minutes' => 10]);
         $this->assertDatabaseHas('activity_logs', ['subject_type' => 'production_form', 'subject_id' => $form->id, 'action' => 'create', 'user_id' => $karu->id]);
 
@@ -174,6 +182,7 @@ class AccessAndFormsTest extends TestCase
         $this->assertSame(950, $log->changes['new']['Mesin #1 OK']);
         $this->assertSame('Jabatan karu', $log->user_position);
         $this->assertContains(['Mesin #1 OK', '1000', '950'], $log->changeRows());
+        $this->assertSame(159.5, (float) $form->fresh()->items->first()->act_output); // (950 + 5 + 2) ÷ 360 × 60
         // karu: tabel & detail form miliknya + tombol Edit, tanpa nama / riwayat input
         $areaPage = route('forms.production.area', [$form->form_date->toDateString(), 'semua']);
         $this->actingAs($karu)->get($areaPage)->assertOk()
@@ -187,7 +196,7 @@ class AccessAndFormsTest extends TestCase
         $admin = $this->makeUser('produksi');
         $this->actingAs($admin)->get($areaPage)->assertOk()
             ->assertSee($karu->name)->assertSee('Terakhir diedit')->assertDontSee(route('forms.production.edit', $form));
-        $this->actingAs($admin)->get("/forms/produksi/{$form->id}")->assertOk()->assertSee('Terakhir diubah')->assertSee('Lihat 1 perubahan');
+        $this->actingAs($admin)->get("/forms/produksi/{$form->id}")->assertOk()->assertSee('Terakhir diubah')->assertSee('Lihat 2 perubahan'); // OK & act output
         $this->actingAs($admin)->get("/forms/produksi/{$form->id}/edit")->assertForbidden();
 
         // karu lain tidak boleh melihat / mengubah / melihat di tabel
@@ -270,6 +279,36 @@ class AccessAndFormsTest extends TestCase
         // dipindah ke tanggal lama lain → kena batas 31 hari
         $this->actingAs($karu)->putJson("/forms/produksi/{$form->id}", $payload(now()->subDays(59)->toDateString()))
             ->assertStatus(422)->assertJsonValidationErrors('form_date');
+    }
+
+    public function test_production_form_from_an_area_card_locks_the_area_and_its_machines(): void
+    {
+        $karu = $this->makeUser('karu');
+        [$a1, $a2] = [Area::create(['name' => 'Area 01']), Area::create(['name' => 'Area 02'])];
+        $inArea = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP', 'area_id' => $a1->id]);
+        $otherArea = Machine::create(['code' => 'CUTP-502', 'type' => 'CUTP', 'area_id' => $a2->id]);
+        $payload = fn (Machine $machine) => ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'area_id' => $a1->id, 'items' => [[
+            'machine_id' => $machine->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
+            'working_minutes' => 400, 'cutting_minutes' => 400, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 10, 'note' => 'Lancar',
+        ]]];
+
+        // dari kartu area: tanpa dropdown area, area tampil tetap
+        $this->actingAs($karu)->get(route('forms.production.create', ['date' => now()->toDateString(), 'area_id' => $a1->id]))->assertOk()
+            ->assertSee('Mesin hanya dari Area 01. Untuk area lain, buka kartu area tersebut.')->assertDontSee('<option value="">Semua area</option>', false);
+        // tanpa area (bukan dari kartu): diarahkan ke kartu area tanggal itu / hari ini, daftar tanggal tidak menawarkan form tanpa area
+        $this->actingAs($karu)->get(route('forms.production.create', ['date' => '2026-12-01']))->assertRedirect(route('forms.production.day', '2026-12-01'));
+        $this->actingAs($karu)->get(route('forms.production.create', ['area_id' => 999]))->assertRedirect(route('forms.production.day', now()->toDateString()));
+        $this->actingAs($karu)->get(route('forms.production.index'))->assertOk()
+            ->assertSee(route('forms.production.day', now()->toDateString()))->assertDontSee(route('forms.production.create').'"', false);
+
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload($otherArea))->assertStatus(422)
+            ->assertJsonValidationErrors(['items.0.machine_id' => 'Mesin CUTP-502 bukan mesin di area yang dipilih.']);
+        $this->actingAs($karu)->postJson('/forms/produksi', $payload($inArea))->assertOk();
+
+        // form lama yang mesinnya beda area tetap bisa diedit selama mesinnya tidak diganti
+        $old = ProductionForm::create(['form_date' => now()->toDateString(), 'shift' => 2, 'area_id' => $a1->id, 'user_id' => $karu->id, 'created_by' => $karu->id]);
+        $old->items()->create(['machine_id' => $otherArea->id, 'machine_type' => 'umum', 'order_no' => '408895']);
+        $this->actingAs($karu)->putJson("/forms/produksi/{$old->id}", ['shift' => 2] + $payload($otherArea))->assertOk();
     }
 
     public function test_production_list_ignores_malformed_filters_and_rejects_bad_dates_and_areas(): void
