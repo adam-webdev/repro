@@ -8,6 +8,10 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EmployeeController;
 use App\Http\Controllers\EvaluationFormController;
 use App\Http\Controllers\ImportController;
+use App\Http\Controllers\MasterCustomerController;
+use App\Http\Controllers\MasterMachineController;
+use App\Http\Controllers\MasterMaterialController;
+use App\Http\Controllers\MasterOptionController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PackingFormController;
 use App\Http\Controllers\PackingVerificationController;
@@ -31,6 +35,8 @@ Route::middleware(['auth', 'role'])->group(function () {
 
     // Semua role
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
+    Route::get('/dashboard/quality', [DashboardController::class, 'quality'])->name('dashboard.quality');
+    Route::get('/dashboard/downtime', [DashboardController::class, 'downtime'])->name('dashboard.downtime');
     Route::get('/dashboard/data', [DashboardController::class, 'data'])->name('dashboard.data');
     Route::get('/dashboard/downtime-detail', [DashboardController::class, 'downtimeDetail'])->name('dashboard.downtime-detail');
     Route::get('/dashboard/trend', [DashboardController::class, 'trend'])->name('dashboard.trend');
@@ -167,6 +173,28 @@ Route::middleware(['auth', 'role'])->group(function () {
         Route::post('/employees/{employee}/restore', [EmployeeController::class, 'restore'])->name('employees.restore')->withTrashed();
 
         Route::get('/activity', [ActivityLogController::class, 'index'])->name('activity.index');
+
+        // Data master: tambah & ubah, aktif / nonaktif. Sengaja tanpa route hapus (data master dipakai transaksi lama).
+        Route::prefix('master')->name('master.')->group(function () {
+            Route::get('/mesin', [MasterMachineController::class, 'index'])->name('machines.index');
+            Route::post('/mesin', [MasterMachineController::class, 'store'])->name('machines.store');
+            Route::put('/mesin/{machine}', [MasterMachineController::class, 'update'])->name('machines.update');
+            Route::post('/mesin/{machine}/toggle', [MasterMachineController::class, 'toggle'])->name('machines.toggle');
+
+            Route::get('/material', [MasterMaterialController::class, 'index'])->name('materials.index');
+            Route::post('/material', [MasterMaterialController::class, 'store'])->name('materials.store');
+            Route::put('/material/{material}', [MasterMaterialController::class, 'update'])->name('materials.update');
+
+            Route::get('/customer', [MasterCustomerController::class, 'index'])->name('customers.index');
+            Route::post('/customer', [MasterCustomerController::class, 'store'])->name('customers.store');
+            Route::put('/customer/{customer}', [MasterCustomerController::class, 'update'])->name('customers.update');
+            Route::post('/customer/{customer}/toggle', [MasterCustomerController::class, 'toggle'])->name('customers.toggle');
+
+            Route::get('/pilihan-form', [MasterOptionController::class, 'index'])->name('options.index');
+            Route::post('/pilihan-form', [MasterOptionController::class, 'store'])->name('options.store');
+            Route::put('/pilihan-form/{option}', [MasterOptionController::class, 'update'])->name('options.update');
+            Route::post('/pilihan-form/{option}/toggle', [MasterOptionController::class, 'toggle'])->name('options.toggle');
+        });
 
         Route::post('/imports/reset', [ImportController::class, 'reset'])->name('imports.reset');
     });

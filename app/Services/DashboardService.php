@@ -85,7 +85,7 @@ class DashboardService
 
     public function data(array $f): array
     {
-        $key = 'dash3:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
+        $key = 'dash4:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
 
         return Cache::remember($key, now()->addMinutes(30), fn () => $this->build($f));
     }
@@ -103,6 +103,7 @@ class DashboardService
             'downtime_trend' => $this->downtimeTrend($f),
             'downtime_pareto' => $this->downtimePareto($f),
             'downtime_category' => $this->downtimeCategory($f),
+            'downtime_evaluation' => $this->downtimeEvaluation($f),
             'defect_pareto' => $this->defectPareto($f),
             'nc_causes' => $this->ncCauses($f),
             'shifts' => $this->byShift($f),
@@ -264,6 +265,40 @@ class DashboardService
             return ['name' => $r->name, 'category' => $r->cat, 'category_key' => $r->cat_key, 'hours' => round($r->m / 60, 1),
                 'occurrences' => (int) $r->n, 'share' => round($r->m / $total * 100, 1), 'cumulative' => round($cum / $total * 100, 1)];
         })->values()->all();
+    }
+
+    /**
+     * Evaluasi downtime (halaman Dashboard › Downtime): semua kolom DT, Set Up & Downtime, beserta jam, jumlah kejadian,
+     * rata-rata menit per kejadian, share terhadap total kelompoknya dan 3 mesin penyumbang terbesar.
+     *
+     * @return list<array{name: string, category: string, category_key: string, hours: float, occurrences: int, avg_minutes: ?float, share: float, machines: list<array{code: string, hours: float, occurrences: int}>}>
+     */
+    private function downtimeEvaluation(array $f): array
+    {
+        $rows = $this->base('daily_downtime_summaries', $f)
+            ->join('downtime_reasons as r', 'r.id', '=', 's.downtime_reason_id')
+            ->join('downtime_categories as c', 'c.id', '=', 's.downtime_category_id')
+            ->join('machines as m', 'm.id', '=', 's.machine_id')
+            ->where('s.minutes', '>', 0)
+            ->selectRaw('r.name, c.name cat, c.key cat_key, m.code, SUM(s.minutes) mins, SUM(s.occurrences) n')
+            ->groupBy('r.name', 'c.name', 'c.key', 'm.code')->get();
+        $totals = $rows->groupBy('cat_key')->map(fn ($g) => max(1, $g->sum('mins')));
+
+        return $rows->groupBy(fn ($r) => $r->cat_key.'|'.$r->name)->map(function ($g) use ($totals) {
+            $first = $g->first();
+            $minutes = (float) $g->sum('mins');
+            $count = (int) $g->sum('n');
+
+            return [
+                'name' => $first->name, 'category' => $first->cat, 'category_key' => $first->cat_key,
+                'hours' => round($minutes / 60, 1), 'occurrences' => $count,
+                'avg_minutes' => $count ? round($minutes / $count, 1) : null,
+                'share' => round($minutes / $totals[$first->cat_key] * 100, 1),
+                'machines' => $g->sortByDesc('mins')->take(3)->map(fn ($r) => [
+                    'code' => $r->code, 'hours' => round($r->mins / 60, 1), 'occurrences' => (int) $r->n,
+                ])->values()->all(),
+            ];
+        })->sortByDesc('hours')->values()->all();
     }
 
     /**

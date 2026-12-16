@@ -156,9 +156,16 @@ Alpine.data('dashboard', (cfg) => ({
     d: null,
     loading: false,
     preset: '30d',
-    prodMode: 'stack',
+    // halaman Quality: hasil produksi langsung dalam persen & performa mesin urut reject terbesar
+    prodMode: cfg.page === 'quality' ? 'pct' : 'stack',
     charts: {},
-    sort: { key: 'ok', dir: -1 },
+    sort: cfg.page === 'quality' ? { key: 'reject_pct', dir: -1 } : { key: 'ok', dir: -1 },
+    // tabel Evaluasi Set Up & Downtime (halaman Downtime)
+    ev: { cat: '', q: '', sort: 'hours', dir: -1 },
+    evalCols: [
+        { key: 'hours', label: 'Jam' }, { key: 'occurrences', label: 'Kejadian' },
+        { key: 'avg_minutes', label: 'Rata-rata' }, { key: 'share', label: '% kelompok' },
+    ],
     reqId: 0,
     dt: { open: false, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'trend', data: null, reqId: 0 },
     // rincian di bawah grafik Cutting time per mesin: selalu tampil (semua mesin terfilter, atau satu mesin yang diklik)
@@ -177,11 +184,16 @@ Alpine.data('dashboard', (cfg) => ({
         { key: '90d', label: '3 bulan' },
         { key: 'all', label: 'Semua' },
     ],
-    machineCols: [
-        { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'ok', label: 'Baik (pcs)', num: true },
-        { key: 'nc_pct', label: 'NC', num: true }, { key: 'reject_pct', label: 'Reject', num: true },
-        { key: 'downtime_hours', label: 'Downtime (j)', num: true }, { key: 'cutting_pct', label: 'Cutting time', num: true },
+    // kolom tabel per mesin: Production = produktivitas, Quality = kualitas
+    machineCols: cfg.page === 'quality' ? [
+        { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'total', label: 'Total (pcs)', num: true },
+        { key: 'nc', label: 'NC (pcs)', num: true }, { key: 'nc_pct', label: 'NC %', num: true },
+        { key: 'reject', label: 'Reject (pcs)', num: true }, { key: 'reject_pct', label: 'Reject %', num: true },
         { key: 'yield_sap', label: 'Yield', num: true },
+    ] : [
+        { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'ok', label: 'Baik (pcs)', num: true },
+        { key: 'ok_kg', label: 'Baik (ton)', num: true }, { key: 'working_hours', label: 'Jam kerja', num: true },
+        { key: 'cutting_pct', label: 'Cutting time', num: true }, { key: 'achievement', label: 'Capaian', num: true },
     ],
 
     init() {
@@ -227,6 +239,12 @@ Alpine.data('dashboard', (cfg) => ({
     fmtRange(r) { return r ? `${fmtDate(r[0])} – ${fmtDate(r[1])}` : ''; },
     periodLabel() { return { day: 'hari', week: 'minggu', month: 'bulan' }[this.f.period]; },
     badge(v, good, warn) { if (v === null) return 'chip-muted'; return v >= good ? 'chip-ok' : (v >= warn ? 'chip-warn' : 'chip-crit'); },
+    /* Untuk angka yang makin kecil makin bagus (NC %, Reject %). */
+    /* Untuk NC % / Reject % (makin kecil makin bagus), dibanding rata-rata periode: ≤ rata-rata hijau, sampai 1,5× kuning, di atasnya merah. */
+    badgeVsAvg(v, avg) {
+        if (v === null || v === undefined || !avg) return 'chip-muted';
+        return v <= avg ? 'chip-ok' : (v <= avg * 1.5 ? 'chip-warn' : 'chip-crit');
+    },
     isFiltered() { return JSON.stringify(this.f) !== JSON.stringify(this.initial); },
     machineOptions() {
         return cfg.machines.filter(m => (!this.f.area_id || String(m.area_id) === String(this.f.area_id)) && (!this.f.building || m.building === this.f.building)
@@ -263,9 +281,9 @@ Alpine.data('dashboard', (cfg) => ({
     /* Judul gambar unduhan per grafik, mis. "Grafik Pareto DT Top 10 Mesin CUTP-506 & CUTP-507 Periode 01–30 November 2026" */
     chartTitle(id) {
         const names = {
-            'ch-cutting-machine': 'Grafik Cutting Time', 'ch-production': 'Grafik Hasil Produksi', 'ch-yield': 'Grafik Yield & Cutting Time',
+            'ch-cutting-machine': 'Grafik Cutting Time', 'ch-production': 'Grafik Hasil Produksi', 'ch-yield': 'Grafik Tren Kualitas',
             'ch-downtime-trend': 'Grafik Tren Set Up & Downtime', 'ch-downtime-cat': 'Grafik Komposisi Set Up & Downtime',
-            'ch-downtime-pareto': 'Grafik Pareto DT Top 10', 'ch-defect-pareto': 'Grafik Pareto Reject Top 10', 'ch-nc': 'Grafik Penyebab NC',
+            'ch-downtime-pareto': 'Grafik Pareto DT Top 10', 'ch-downtime-freq': 'Grafik DT Paling Sering Top 10', 'ch-defect-pareto': 'Grafik Pareto Reject Top 10', 'ch-nc': 'Grafik Penyebab NC',
             'ch-shift': 'Grafik Perbandingan Shift', 'ch-area': 'Grafik Perbandingan Area', 'ch-customers': 'Grafik Customer Teratas',
         };
         const chart = { 'ch-production': 'production', 'ch-yield': 'yield' }[id];
@@ -350,7 +368,7 @@ Alpine.data('dashboard', (cfg) => ({
             ['production', 'yield'].forEach(k => this.hasChartFilter(k) && this.loadChart(k));
             // filter berubah: rincian ikut periode baru; rincian di bawah cutting time kembali ke semua mesin terfilter
             if (this.dt.open) this.openDowntime(this.dt.key, { machine: this.dt.machine, reason: this.dt.reason, anchor: this.dt.anchor, scroll: false });
-            this.openDowntime(this.dm.key || 'downtime', { anchor: 'machine', scroll: false });
+            if (cfg.page === 'downtime') this.openDowntime(this.dm.key || 'downtime', { anchor: 'machine', scroll: false });
         } finally {
             if (id === this.reqId) this.loading = false;
         }
@@ -365,7 +383,10 @@ Alpine.data('dashboard', (cfg) => ({
             const arrow = diff >= 0 ? '▲' : '▼';
             return { delta: diff, good, deltaText: `${arrow} ${fmt(Math.abs(diff), 1)}${isPct ? ' poin' : '%'}` };
         };
-        return [
+        // tiap halaman punya kartu KPI sendiri, tidak ada yang tampil di dua halaman
+        const keys = { production: ['ok', 'cut', 'work', 'ach'], quality: ['yield', 'nc', 'reject'], downtime: ['dt', 'setup', 'lost'] }[cfg.page || 'production'];
+        const lost = (x) => (x.downtime_hours === undefined && x.setup_hours === undefined) ? null : (x.downtime_hours || 0) + (x.setup_hours || 0);
+        const all = [
             { key: 'ok', label: 'Hasil baik', hint: 'pcs', value: short(k.ok), sub: `${fmt(k.ok_kg / 1000, 1)} ton · ${fmt(k.reports)} laporan`, ...delta(k.ok, p.ok),
                 info: '<b>Hasil baik</b> = total pcs OK.<br><b>Ton</b> = total berat OK ÷ 1.000. <b>Laporan</b> = jumlah baris laporan produksi.' },
             { key: 'yield', label: 'Yield', hint: '(Baik+NC) ÷ bahan', value: this.pct(k.yield_sap), sub: 'Sesuai kolom Yield di Excel', ...delta(k.yield_sap, p.yield_sap, true, true),
@@ -374,15 +395,62 @@ Alpine.data('dashboard', (cfg) => ({
                 info: '<b>NC %</b> = pcs NC ÷ total pcs cutting × 100. Makin kecil makin bagus.' },
             { key: 'reject', label: 'Reject', hint: '% total', value: this.pct(k.reject_pct), sub: `${short(k.reject)} pcs`, ...delta(k.reject_pct, p.reject_pct, false, true),
                 info: '<b>Reject %</b> = pcs reject ÷ total pcs cutting × 100. Makin kecil makin bagus.' },
-            { key: 'cut', label: 'Cutting time', hint: '% jam kerja', value: this.pct(k.cutting_pct), sub: `Capaian ${this.pct(k.achievement)}`, ...delta(k.cutting_pct, p.cutting_pct, true, true),
-                info: '<b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100.<br><b>Capaian</b> = kapasitas cutting ÷ kapasitas × 100.' },
-            { key: 'dt', label: 'Downtime', hint: 'jam · frekuensi', value: fmt(k.downtime_hours, 0) + ' j', sub: `${k.machines || 0} mesin · ${k.days || 0} hari`, ...delta(k.downtime_hours, p.downtime_hours, false),
+            { key: 'cut', label: 'Cutting time', hint: '% jam kerja', value: this.pct(k.cutting_pct), sub: `dari ${fmt(k.working_hours, 0)} jam kerja`, ...delta(k.cutting_pct, p.cutting_pct, true, true),
+                info: '<b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100.' },
+            { key: 'work', label: 'Jam kerja', hint: 'jam', value: fmt(k.working_hours, 0) + ' j', sub: `${k.machines || 0} mesin · ${k.days || 0} hari`, ...delta(k.working_hours, p.working_hours),
+                info: '<b>Jam kerja</b> = total waktu kerja semua mesin ÷ 60 (jam).<br><b>Mesin / hari</b> = jumlah mesin &amp; tanggal yang punya data.' },
+            { key: 'ach', label: 'Capaian kapasitas', hint: '% kapasitas', value: this.pct(k.achievement), sub: 'Kapasitas cutting ÷ kapasitas', ...delta(k.achievement, p.achievement, true, true),
+                info: '<b>Capaian</b> = kapasitas cutting ÷ kapasitas × 100.' },
+            { key: 'dt', label: 'Downtime', hint: 'jam · frekuensi', value: fmt(k.downtime_hours, 0) + ' j', sub: '', ...delta(k.downtime_hours, p.downtime_hours, false),
                 extra: { text: `${fmt(k.downtime_freq)}× kejadian`, ...delta(k.downtime_freq, p.downtime_freq, false) },
-                info: '<b>Downtime</b> = total menit kolom kelompok Downtime di sheet DT ÷ 60 (jam), tanpa Set Up.<br><b>Frekuensi</b> = jumlah kejadian downtime (tiap kolom DT yang terisi per mesin, shift &amp; hari).<br><b>Mesin / hari</b> = jumlah mesin &amp; tanggal yang punya data.' },
+                info: '<b>Downtime</b> = total menit kolom kelompok Downtime di sheet DT ÷ 60 (jam), tanpa Set Up.<br><b>Frekuensi</b> = jumlah kejadian downtime (tiap kolom DT yang terisi per mesin, shift &amp; hari).' },
             { key: 'setup', label: 'Set Up', hint: 'jam · frekuensi', value: fmt(k.setup_hours, 0) + ' j', sub: '', ...delta(k.setup_hours, p.setup_hours, false),
                 extra: { text: `${fmt(k.setup_freq)}× kejadian`, ...delta(k.setup_freq, p.setup_freq, false) },
                 info: '<b>Set Up</b> = total menit Set Up (kolom kelompok Set Up di sheet DT) ÷ 60 (jam).<br><b>Frekuensi</b> = jumlah kejadian Set Up (tiap kolom Set Up yang terisi per mesin, shift &amp; hari).' },
+            { key: 'lost', label: 'Jam hilang', hint: 'Set Up + Downtime', value: fmt(lost(k), 0) + ' j',
+                sub: k.working_hours ? `${fmt(lost(k) / k.working_hours * 100, 1)}% dari jam kerja · ${k.machines || 0} mesin · ${k.days || 0} hari` : '', ...delta(lost(k), lost(p), false),
+                info: '<b>Jam hilang</b> = jam Set Up + jam Downtime.<br><b>% jam kerja</b> = jam hilang ÷ total jam kerja × 100.<br><b>Mesin / hari</b> = jumlah mesin &amp; tanggal yang punya data.' },
         ];
+        return keys ? keys.map(k => all.find(x => x.key === k)) : all;
+    },
+
+    // ---------- evaluasi Set Up & Downtime (halaman Downtime)
+    evalAll() {
+        const rows = this.d?.downtime_evaluation || [];
+        return this.ev.cat ? rows.filter(r => r.category_key === this.ev.cat) : rows;
+    },
+    evalRows() {
+        const q = this.ev.q.trim().toLowerCase(), { sort, dir } = this.ev;
+        return this.evalAll()
+            .filter(r => !q || r.name.toLowerCase().includes(q) || r.machines.some(m => m.code.toLowerCase().includes(q)))
+            .sort((a, b) => ((a[sort] ?? -1) - (b[sort] ?? -1)) * dir);
+    },
+    evalSortBy(key) { this.ev = { ...this.ev, sort: key, dir: this.ev.sort === key ? -this.ev.dir : -1 }; },
+    /* Prioritas dibanding rata-rata semua penyebab pada kelompok yang sedang dipilih. */
+    evalPriority(r) {
+        const rows = this.evalAll(), n = rows.length || 1;
+        const avgH = rows.reduce((t, x) => t + x.hours, 0) / n, avgN = rows.reduce((t, x) => t + x.occurrences, 0) / n;
+        const big = r.hours >= avgH, often = r.occurrences >= avgN;
+        if (big && often) return { label: 'Besar & sering', chip: 'chip-crit' };
+        if (big) return { label: 'Lama', chip: 'chip-warn' };
+        if (often) return { label: 'Sering', chip: 'chip-warn' };
+        return { label: 'Pantau', chip: 'chip-muted' };
+    },
+    evalHighlights() {
+        const rows = this.evalAll(), top = (k, filter = () => true) => rows.filter(filter).reduce((a, r) => (!a || (r[k] ?? -1) > (a[k] ?? -1) ? r : a), null);
+        return [
+            { key: 'hours', label: 'Jam terbesar', tone: 'var(--bad)', row: top('hours'), text: r => `${this.num(r.hours, 1)} jam · ${this.pct(r.share)} dari ${r.category} · ${this.num(r.occurrences)}× kejadian` },
+            { key: 'freq', label: 'Paling sering', tone: 'var(--warn)', row: top('occurrences'), text: r => `${this.num(r.occurrences)}× kejadian · ${this.num(r.hours, 1)} jam · rata-rata ${this.num(r.avg_minutes, 1)} mnt` },
+            { key: 'avg', label: 'Paling lama per kejadian', tone: 'var(--ink-2)', row: top('avg_minutes', r => r.occurrences >= 3), text: r => `rata-rata ${this.num(r.avg_minutes, 1)} mnt · ${this.num(r.occurrences)}× kejadian (min. 3×)` },
+        ];
+    },
+    openEval(r) { this.openDowntime(r.category_key, { reason: r.name, anchor: 'eval' }); },
+    /* Pareto frekuensi: 10 kolom DT dengan kejadian terbanyak (share & kumulatif dari total kejadian). */
+    freqRows() {
+        const rows = [...(this.d?.downtime_evaluation || [])].sort((a, b) => b.occurrences - a.occurrences);
+        const total = Math.max(1, rows.reduce((t, r) => t + r.occurrences, 0));
+        let cum = 0;
+        return rows.slice(0, 10).map(r => { cum += r.occurrences; return { ...r, machines: null, share: r.occurrences / total * 100, cumulative: cum / total * 100 }; });
     },
 
     sortBy(key) {
@@ -426,6 +494,8 @@ Alpine.data('dashboard', (cfg) => ({
         this.renderDowntimeCat();
         this.renderPareto('ch-downtime-pareto', this.d.downtime_pareto, 'hours', 'jam', 0,
             (r) => this.openDowntime(r.category_key, { reason: r.name, anchor: 'pareto' }));
+        this.renderPareto('ch-downtime-freq', this.freqRows(), 'occurrences', 'kali', 0,
+            (r) => this.openDowntime(r.category_key, { reason: r.name, anchor: 'pareto' }));
         this.renderPareto('ch-defect-pareto', this.d.defect_pareto, 'qty', 'pcs', 0);
         this.renderNc();
         this.renderShift();
@@ -434,65 +504,109 @@ Alpine.data('dashboard', (cfg) => ({
         this.renderCustomers();
     },
 
+    /* Legend satu baris untuk grafik Hasil produksi (warna sama dengan renderProduction). */
+    prodLegend() {
+        const t = theme();
+        return [
+            { name: 'Baik', color: t.series[0] }, { name: 'NC', color: t.series[1] }, { name: 'Reject', color: t.series[7] },
+            { name: 'Cutting time %', color: t.series[2], line: true },
+        ];
+    },
+
     renderProduction() {
         const t = theme(), tr = this.chartTrend('production');
         if (!tr.length) return this.empty('ch-production');
         const pctMode = this.prodMode === 'pct';
         const keys = ['ok', 'nc', 'reject'];
         const tot = (r) => r.ok + r.nc + r.reject;
-        const step = Math.ceil(tr.length / 16); // label total dijarangkan bila batang sangat rapat
+        // mode Persen dihitung sendiri (bukan stackType 100%) supaya garis Cutting time tidak ikut dinormalkan
+        const val = (r, k) => pctMode ? (tot(r) ? Math.round(r[k] / tot(r) * 1000) / 10 : 0) : r[k];
+        const n = tr.length, bars = keys.length;
+        const step = Math.ceil(n / 10); // label total & garis dijarangkan bila batang rapat supaya tidak bertumpuk
+        const lineStep = Math.ceil(n / 10);
+        const cut = tr.map(r => r.cutting_pct);
         this.draw('ch-production', base(t, {
-            chart: { type: 'bar', height: 300, stacked: true, stackType: pctMode ? '100%' : 'normal' },
+            chart: { type: 'line', height: 320, stacked: true, stackOnlyBar: true },
+            legend: { show: false }, // legend satu baris dibuat di Blade (legend bawaan tersusun ke bawah pada grafik campuran)
             series: [
-                { name: 'Baik', data: tr.map(r => r.ok) },
-                { name: 'NC', data: tr.map(r => r.nc) },
-                { name: 'Reject', data: tr.map(r => r.reject) },
+                { name: 'Baik', type: 'column', data: tr.map(r => val(r, 'ok')) },
+                { name: 'NC', type: 'column', data: tr.map(r => val(r, 'nc')) },
+                { name: 'Reject', type: 'column', data: tr.map(r => val(r, 'reject')) },
+                { name: 'Cutting time', type: 'line', data: cut },
             ],
-            colors: [t.series[0], t.series[1], t.series[7]], // Baik biru, NC oranye, Reject merah
-            plotOptions: { bar: { columnWidth: tr.length > 20 ? '70%' : '50%', borderRadius: 4, borderRadiusApplication: 'end', borderRadiusWhenStacked: 'last',
+            colors: [t.series[0], t.series[1], t.series[7], t.series[2]], // Baik biru, NC oranye, Reject merah, Cutting time hijau
+            plotOptions: { bar: { columnWidth: n > 20 ? '70%' : '50%', borderRadius: 4, borderRadiusApplication: 'end', borderRadiusWhenStacked: 'last',
                 dataLabels: { total: { enabled: !pctMode, offsetY: -2, style: { fontSize: '10px', fontWeight: 600, color: t.ink2 },
                     formatter: (v, o) => (o?.dataPointIndex ?? 0) % step === 0 ? short(v) : '' } } } },
-            // angka di dalam batang hanya bila segmennya cukup besar; NC / Reject yang kecil lihat tooltip
-            dataLabels: { enabled: true, style: { fontSize: '9.5px', fontWeight: 500, colors: ['#fff'] }, dropShadow: { enabled: false },
+            // angka di dalam batang hanya bila segmennya cukup besar (NC / Reject yang kecil lihat tooltip); garis cutting time diberi label %
+            dataLabels: { enabled: true, style: { fontSize: '9.5px', fontWeight: 600 }, dropShadow: { enabled: false },
+                background: { enabled: true, borderWidth: 0, borderRadius: 3, padding: 3, opacity: 0.9 },
                 formatter: (v, o) => {
+                    if (o.seriesIndex === bars) return v === null || (o.dataPointIndex % lineStep !== 0 && o.dataPointIndex !== n - 1) ? '' : fmt(v, 0) + '%';
                     const r = tr[o.dataPointIndex], all = tot(r), share = pctMode ? v : (all ? v / all * 100 : 0);
-                    if (tr.length > 31 || share < (tr.length > 14 ? 25 : 12)) return '';
+                    if (n > 31 || share < (n > 14 ? 25 : 12)) return '';
                     return pctMode ? fmt(v, 0) + '%' : short(v);
                 } },
-            stroke: { show: true, width: 2, colors: [t.surface] },
+            stroke: { width: [2, 2, 2, 2.5], colors: [t.surface, t.surface, t.surface, t.series[2]], curve: 'smooth' },
+            markers: { size: [0, 0, 0, n > 20 ? 2 : 4], strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
             xaxis: { categories: tr.map(r => periodLabel(r.period, this.f.period)), axisBorder: { color: t.axis }, axisTicks: { show: false },
-                labels: { rotate: -45, hideOverlappingLabels: true, style: { fontSize: '11px' } } },
-            yaxis: { max: pctMode ? 100 : niceCeil(Math.max(...tr.map(tot)) * 1.1), labels: { formatter: v => pctMode ? fmt(v, 0) + '%' : short(v) } },
+                labels: { rotate: -45, hideOverlappingLabels: true, style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: [
+                // batang memakai ±⅔ tinggi grafik supaya tidak bertabrakan dengan garis cutting time (umumnya 80–95%)
+                ...keys.map((k, i) => ({ seriesName: 'Baik', show: i === 0, min: 0, max: pctMode ? 150 : niceCeil(Math.max(...tr.map(tot)) * 1.5), tickAmount: pctMode ? 6 : 5,
+                    title: { text: pctMode ? 'Persen hasil' : 'Hasil (pcs)', style: { fontSize: '11px', fontWeight: 500, color: t.muted } },
+                    labels: { formatter: v => pctMode ? (v > 100 ? '' : fmt(v, 0) + '%') : short(v) } })),
+                { seriesName: 'Cutting time', opposite: true, min: 0, max: 100, tickAmount: 5,
+                    title: { text: 'Cutting time (%)', style: { fontSize: '11px', fontWeight: 500, color: t.muted } }, labels: { formatter: v => fmt(v, 0) + '%' } },
+            ],
             tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: (v, o) => {
+                if (o.seriesIndex === bars) return v === null || v === undefined ? '-' : fmt(v, 1) + '% jam kerja';
                 const r = tr[o.dataPointIndex], all = tot(r), qty = r[keys[o.seriesIndex]];
                 return `${fmt(qty)} pcs (${fmt(all ? qty / all * 100 : 0, 1)}%)`;
             } } },
         }));
     },
 
+    qualLegend() {
+        const t = theme();
+        return [{ name: 'NC %', color: t.series[1] }, { name: 'Reject %', color: t.series[7] }, { name: 'Yield', color: t.series[0], line: true }];
+    },
+    /* Tren kualitas (halaman Quality): garis Yield (sumbu kiri) + batang NC % & Reject % (sumbu kanan). */
     renderYield() {
         const t = theme(), tr = this.chartTrend('yield');
         if (!tr.length) return this.empty('ch-yield');
+        const yields = tr.map(r => r.yield_sap).filter(v => v !== null);
+        const defects = tr.flatMap(r => [r.nc_pct, r.reject_pct]).filter(v => v !== null);
+        if (!yields.length && !defects.length) return this.empty('ch-yield');
         const step = Math.ceil(tr.length / 12); // angka dijarangkan bila titik sangat rapat
-        const vals = tr.flatMap(r => [r.yield_sap, r.cutting_pct]).filter(v => v !== null);
-        if (!vals.length) return this.empty('ch-yield');
+        const yMin = yields.length ? Math.max(0, Math.floor(Math.min(...yields) / 5) * 5 - 5) : 0;
+        const yMax = yields.length ? Math.min(100, Math.ceil(Math.max(...yields) / 5) * 5 + 5) : 100;
+        const dMax = Math.max(1, Math.ceil(Math.max(0, ...defects) * 1.4));
         this.draw('ch-yield', base(t, {
-            chart: { type: 'line', height: 300 },
+            chart: { type: 'line', height: 320 },
             series: [
-                { name: 'Yield', data: tr.map(r => r.yield_sap) },
-                { name: 'Cutting time', data: tr.map(r => r.cutting_pct) },
+                { name: 'NC %', type: 'column', data: tr.map(r => r.nc_pct) },
+                { name: 'Reject %', type: 'column', data: tr.map(r => r.reject_pct) },
+                { name: 'Yield', type: 'line', data: tr.map(r => r.yield_sap) },
             ],
-            colors: [t.series[0], t.series[2]],
-            stroke: { width: 2, curve: 'smooth' },
-            markers: { size: tr.length > 20 ? 2 : 4, strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
-            dataLabels: { enabled: true, offsetY: -6, style: { fontSize: '9.5px', fontWeight: 600 },
+            colors: [t.series[1], t.series[7], t.series[0]],
+            plotOptions: { bar: { columnWidth: tr.length > 20 ? '75%' : '55%', borderRadius: 2 } },
+            stroke: { width: [0, 0, 2.5], curve: 'smooth' },
+            markers: { size: [0, 0, tr.length > 20 ? 2 : 4], strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
+            dataLabels: { enabled: true, enabledOnSeries: [2], offsetY: -6, style: { fontSize: '9.5px', fontWeight: 600 },
                 background: { enabled: true, borderWidth: 0, borderRadius: 3, padding: 3, opacity: 0.9 },
                 formatter: (v, o) => v === null || (o.dataPointIndex % step !== 0 && o.dataPointIndex !== tr.length - 1) ? '' : fmt(v, 1) + '%' },
+            legend: { show: false },
             xaxis: { categories: tr.map(r => periodLabel(r.period, this.f.period)), axisBorder: { color: t.axis }, axisTicks: { show: false },
                 labels: { rotate: -45, hideOverlappingLabels: true, style: { fontSize: '11px' } }, tickAmount: Math.min(tr.length, 10), tooltip: { enabled: false } },
-            yaxis: { min: Math.max(0, Math.floor(Math.min(...vals) / 5) * 5 - 5), max: Math.min(110, Math.ceil(Math.max(...vals) / 5) * 5 + 5),
-                tickAmount: 5, labels: { formatter: v => fmt(v, 0) + '%' } },
-            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: v => v === null ? '-' : fmt(v, 2) + '%' } },
+            yaxis: [
+                { seriesName: 'NC %', opposite: true, min: 0, max: dMax, tickAmount: 5, title: { text: 'NC / Reject %', style: { fontSize: '11px', fontWeight: 500 } },
+                    labels: { formatter: v => fmt(v, 1) + '%' } },
+                { seriesName: 'NC %', show: false, min: 0, max: dMax },
+                { seriesName: 'Yield', min: yMin, max: yMax, tickAmount: 5, title: { text: 'Yield %', style: { fontSize: '11px', fontWeight: 500 } },
+                    labels: { formatter: v => fmt(v, 0) + '%' } },
+            ],
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: v => v === null || v === undefined ? '-' : fmt(v, 2) + '%' } },
         }));
     },
 
@@ -667,7 +781,7 @@ Alpine.data('dashboard', (cfg) => ({
         const machineText = (r, max) => !r.machines ? '' : r.machines.slice(0, max).map(m => m.code).join(', ') + (r.machines.length > max ? ` +${r.machines.length - max}` : '');
         this.draw(id, base(t, {
             chart: { type: 'bar', height: 340, events: onClick ? { dataPointSelection: (e, ctx, o) => onClick(rows[o.dataPointIndex]) } : {} },
-            series: [{ name: { jam: 'Downtime', mnt: 'Menit' }[unit] || 'Reject', data: rows.map(r => r[field]) }],
+            series: [{ name: { jam: 'Downtime', mnt: 'Menit', kali: 'Kejadian' }[unit] || 'Reject', data: rows.map(r => r[field]) }],
             colors: [t.series[0]],
             plotOptions: { bar: { horizontal: true, barHeight: '62%', borderRadius: 4, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
             dataLabels: { enabled: true, textAnchor: 'start', offsetX: 8, style: { fontSize: '11px', fontWeight: 500, colors: [t.ink2] },
@@ -1201,6 +1315,74 @@ Alpine.data('scheduleEditor', (cfg) => ({
 }));
 
 /* ------------------------------------------------------------------ kartu karyawan (klik nama pengguna) */
+/*
+ * Menu samping bertingkat: parent dibuka / ditutup, status tiap parent diingat di browser (localStorage "nav-open").
+ * Parent berisi halaman yang sedang dibuka selalu terbuka saat halaman dimuat. Default: semua parent terbuka.
+ */
+Alpine.data('navTree', (keys, activeKey) => ({
+    open: {},
+    init() {
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem('nav-open') || '{}') || {}; } catch (e) { saved = {}; }
+        this.open = Object.fromEntries(keys.map(k => [k, k === activeKey ? true : saved[k] !== false]));
+    },
+    isOpen(key) { return !!this.open[key]; },
+    toggle(key) {
+        this.open[key] = !this.open[key];
+        try { localStorage.setItem('nav-open', JSON.stringify(this.open)); } catch (e) {}
+    },
+}));
+
+/*
+ * Form tambah / edit di halaman Data master (modal). cfg: storeUrl, updateUrl (dengan __ID__), blank (isian kosong),
+ * numeric (kolom angka: koma diubah jadi titik sebelum dikirim). Berhasil → halaman dimuat ulang (pesan sukses dari server).
+ */
+Alpine.data('masterForm', (cfg) => ({
+    show: false,
+    mode: 'create',
+    id: null,
+    record: null,
+    f: { ...cfg.blank },
+    errors: {},
+    saving: false,
+    failed: '',
+    openCreate(preset = {}) {
+        Object.assign(this, { mode: 'create', id: null, record: null, f: { ...cfg.blank, ...preset }, errors: {}, failed: '', show: true });
+        this.focusFirst();
+    },
+    openEdit(record) {
+        const f = { ...cfg.blank };
+        Object.keys(f).forEach(k => { if (record[k] !== undefined && record[k] !== null) f[k] = typeof record[k] === 'number' ? String(record[k]).replace('.', ',') : record[k]; });
+        Object.assign(this, { mode: 'edit', id: record.id, record, f, errors: {}, failed: '', show: true });
+        this.focusFirst();
+    },
+    close() { if (!this.saving) this.show = false; },
+    focusFirst() { this.$nextTick(() => this.$refs.panel?.querySelector('input:not([disabled]):not([type=hidden]), select:not([disabled])')?.focus()); },
+    err(k) { return this.errors[k]?.[0] || ''; },
+    async save() {
+        if (this.saving) return;
+        this.saving = true; this.errors = {}; this.failed = '';
+        const body = { ...this.f };
+        (cfg.numeric || []).forEach(k => { body[k] = String(body[k] ?? '').trim().replace(',', '.') || null; });
+        Object.keys(body).forEach(k => { if (body[k] === '') body[k] = null; });
+        if (this.mode === 'edit') body._method = 'PUT';
+        try {
+            const res = await fetch(this.mode === 'edit' ? cfg.updateUrl.replace('__ID__', this.id) : cfg.storeUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-CSRF-TOKEN': csrf() },
+                body: JSON.stringify(body),
+            });
+            if (res.status === 422) { this.errors = (await res.json()).errors || {}; return; }
+            if (!res.ok) { this.failed = res.status === 419 ? 'Sesi habis, muat ulang halaman lalu coba lagi.' : 'Gagal menyimpan (' + res.status + '). Coba lagi.'; return; }
+            window.location.reload();
+        } catch (e) {
+            this.failed = 'Tidak bisa terhubung ke server. Cek koneksi lalu coba lagi.';
+        } finally {
+            this.saving = false;
+        }
+    },
+}));
+
 Alpine.data('employeeCard', () => ({
     show: false,
     loading: false,
@@ -1786,13 +1968,30 @@ Alpine.data('evaluationForm', (cfg) => ({
             const s = saved.dimension?.[key];
             if (!s) return;
             row.values = row.values.map((_, n) => { const v = s.values?.[n]; return v === null || v === undefined ? '' : String(v).replace('.', ','); });
-            row.judge = ['OK', 'NG'].includes(s.judge) ? s.judge : '';
         });
+        (this.cfg.csMtm?.rows || []).forEach(r => this.autoJudge(r, sheet.dimension[r.key]));
         Object.keys(sheet.appearance).forEach(no => { const j = saved.appearance?.[no]; sheet.appearance[no] = ['OK', 'NG'].includes(j) ? j : ''; });
         return sheet;
     },
     /* Mesin EXSW → baris ini memakai check sheet CS MTM, bukan kolom D1–P3. */
     isCs(c) { return (this.cfg.machines || []).find(m => String(m.id) === String(c.machine_id))?.type === (this.cfg.csMtm?.type || 'exs'); },
+    /*
+     * Judge otomatis item 1–10: OK bila semua hasil ukur di dalam batas toleransi (min / max inklusif),
+     * NG bila melebihi / kurang; kosong selama hasil ukur belum lengkap / bukan angka. Sama dengan CsMtmSheet::judge().
+     */
+    judgeOf(r, row) {
+        const nums = row.values.map(v => String(v).trim().replace(',', '.'));
+        if (nums.some(v => v === '' || !/^\d+(\.\d{1,2})?$/.test(v))) return '';
+        const out = nums.map(Number).some(v => (r.min !== null && v < r.min - 1e-9) || (r.max !== null && v > r.max + 1e-9));
+        return out ? 'NG' : 'OK';
+    },
+    autoJudge(r, row) { row.judge = this.judgeOf(r, row); },
+    /* Batas toleransi untuk ditampilkan, mis. "26 – 27", "min 291", "maks 0,2". */
+    limitText(r) {
+        const f = v => String(v).replace('.', ',');
+        if (r.min !== null && r.max !== null) return `${f(r.min)} – ${f(r.max)}`;
+        return r.min !== null ? `min ${f(r.min)}` : `maks ${f(r.max)}`;
+    },
     /* Judge diklik lagi → dikosongkan (appearance opsional). */
     setJudge(row, key, value) { row[key] = row[key] === value ? '' : value; },
     sheetProgress(c) {
@@ -1895,11 +2094,10 @@ Alpine.data('evaluationForm', (cfg) => ({
             if (blank(c.customer)) put(k('customer'), 'Customer wajib diisi.');
             if (blank(c.dimension)) put(k('dimension'), 'Size / dimensi wajib diisi.');
             if (this.isCs(c)) {
-                // CS MTM: kelima hasil ukur item 1–10 wajib angka desimal (boleh 0), judge wajib OK / NG
+                // CS MTM: hasil ukur item 1–10 wajib angka desimal (boleh 0); judge otomatis dari batas toleransi
                 (this.cfg.csMtm?.rows || []).forEach(r => {
                     const row = c.check_sheet.dimension[r.key], label = [r.no, r.item, r.point].filter(Boolean).join(' ');
                     row.values.forEach((v, n) => put(k(`check_sheet.dimension.${r.key}.values.${n}`), this.decimalError(v, row.values.length > 1 ? `${label} no. ${n + 1}` : label, { positive: false })));
-                    if (!row.judge) put(k(`check_sheet.dimension.${r.key}.judge`), `Judge ${label} wajib dipilih OK / NG.`);
                 });
             } else {
                 [['d1', 'D1'], ['d2', 'D2'], ['d3', 'D3'], ['d4', 'D4'], ['thickness_mm', 'Tebal']].forEach(([key, label]) => put(k(key), this.decimalError(c[key], label)));

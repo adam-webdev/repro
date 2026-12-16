@@ -39,12 +39,12 @@ class CsMtmCheckSheetTest extends TestCase
         $this->karu = User::create(['name' => 'Karu Satu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
     }
 
-    /** Check sheet lengkap: semua titik 26,45 dengan judge OK, kecuali yang di-override. */
+    /** Check sheet lengkap: semua titik tepat di batas bawah (atau atas) toleransi, kecuali yang di-override. */
     private function sheet(array $overrides = []): array
     {
         $dimension = [];
         foreach (CsMtmSheet::rows() as $row) {
-            $dimension[$row['key']] = ['values' => ['26,45'], 'judge' => 'OK'];
+            $dimension[$row['key']] = ['values' => [str_replace('.', ',', (string) ($row['min'] ?? $row['max']))]];
         }
 
         return array_replace_recursive(['dimension' => $dimension, 'appearance' => ['11' => 'OK', '12' => null]], $overrides);
@@ -69,7 +69,7 @@ class CsMtmCheckSheetTest extends TestCase
         ]);
     }
 
-    public function test_exsw_check_requires_one_measurement_and_judge_per_point_of_items_1_to_10_instead_of_d1_to_p3(): void
+    public function test_exsw_check_requires_one_measurement_per_point_of_items_1_to_10_instead_of_d1_to_p3(): void
     {
         $this->postForm([$this->check($this->exsw)])->assertStatus(422)
             ->assertJsonValidationErrors(['checks.0.check_sheet' => 'Check sheet CS MTM wajib diisi untuk mesin EXSW.'])
@@ -79,7 +79,7 @@ class CsMtmCheckSheetTest extends TestCase
             'dimension' => [
                 '1ac' => ['values' => ['']],
                 '7b' => ['values' => [0 => '5,4,1']],
-                '10' => ['values' => ['-0,1'], 'judge' => null],
+                '10' => ['values' => ['-0,1']],
                 '6a' => ['judge' => 'BAGUS'],
             ],
             'appearance' => ['13' => 'Lumayan'],
@@ -87,17 +87,15 @@ class CsMtmCheckSheetTest extends TestCase
             'checks.0.check_sheet.dimension.1ac.values.0' => '1 OD Swaging a-c wajib diisi.',
             'checks.0.check_sheet.dimension.7b.values.0',
             'checks.0.check_sheet.dimension.10.values.0',
-            'checks.0.check_sheet.dimension.10.judge' => 'Judge 10 Coaxialitas Area Expand wajib dipilih OK / NG.',
-            'checks.0.check_sheet.dimension.6a.judge',
             'checks.0.check_sheet.appearance.13',
-        ])->assertJsonMissingValidationErrors(['checks.0.check_sheet.dimension.1bd.values.0', 'checks.0.check_sheet.dimension.1ac.values.1', 'checks.0.check_sheet.appearance.12']);
+        ])->assertJsonMissingValidationErrors(['checks.0.check_sheet.dimension.6a.judge', 'checks.0.check_sheet.dimension.1bd.values.0', 'checks.0.check_sheet.dimension.1ac.values.1', 'checks.0.check_sheet.appearance.12']);
 
         // mesin lain tetap wajib D1–P1 dan tidak menyimpan check sheet
         $this->postForm([$this->check($this->cutp, ['check_sheet' => $this->sheet()])])->assertStatus(422)
             ->assertJsonValidationErrors(['checks.0.d1' => 'D1 wajib diisi.', 'checks.0.ib_height_mm' => 'Tinggi IB wajib diisi.', 'checks.0.p1' => 'P1 wajib diisi.']);
 
         $this->postForm([
-            $this->check($this->exsw, ['d1' => '10', 'check_sheet' => $this->sheet(['dimension' => ['7a' => ['judge' => 'NG']], 'appearance' => ['12' => 'NG']])]),
+            $this->check($this->exsw, ['d1' => '10', 'check_sheet' => $this->sheet(['dimension' => ['1ac' => ['values' => ['26,45']], '7a' => ['values' => ['5,39']]], 'appearance' => ['12' => 'NG']])]),
             $this->check($this->cutp, ['d1' => 10, 'd2' => 10, 'd3' => 10, 'd4' => 10, 'thickness_mm' => 1.3, 'ib_height_mm' => 0.2, 'p1' => 862, 'check_sheet' => $this->sheet()]),
         ])->assertOk();
 
@@ -119,10 +117,33 @@ class CsMtmCheckSheetTest extends TestCase
         $this->actingAs($this->karu)->get(route('forms.evaluation.edit', $cs->form))->assertOk()->assertSee('26.45');
     }
 
+    public function test_judge_is_set_automatically_from_the_tolerance_limits_ignoring_the_submitted_judge(): void
+    {
+        $this->postForm([$this->check($this->exsw, ['check_sheet' => $this->sheet(['dimension' => [
+            '1ac' => ['values' => ['27'], 'judge' => 'NG'],
+            '1bd' => ['values' => ['27,01'], 'judge' => 'OK'],
+            '2ac' => ['values' => ['31,74']],
+            '6b' => ['values' => ['1000']],
+            '7a' => ['values' => ['5,39']],
+            '9' => ['values' => ['0']],
+            '10' => ['values' => ['0,26']],
+        ]])])])->assertOk();
+
+        $dimension = EvaluationCheck::sole()->check_sheet['dimension'];
+        $this->assertSame('OK', $dimension['1ac']['judge'], 'tepat di batas atas tetap OK');
+        $this->assertSame('NG', $dimension['1bd']['judge'], 'melebihi batas atas');
+        $this->assertSame('NG', $dimension['2ac']['judge'], 'kurang dari batas bawah');
+        $this->assertSame('OK', $dimension['6b']['judge'], 'item Min tanpa batas atas');
+        $this->assertSame('NG', $dimension['7a']['judge'], 'kurang dari Min');
+        $this->assertSame('OK', $dimension['9']['judge'], 'item Max tanpa batas bawah');
+        $this->assertSame('NG', $dimension['10']['judge'], 'melebihi Max');
+        $this->assertSame('OK', $dimension['3ac']['judge']);
+    }
+
     public function test_supervisor_exports_one_template_sheet_per_exsw_check_with_drawings_kept(): void
     {
         $this->postForm([
-            $this->check($this->exsw, ['check_sheet' => $this->sheet(['dimension' => ['1ac' => ['values' => ['26,3'], 'judge' => 'NG']]])]),
+            $this->check($this->exsw, ['check_sheet' => $this->sheet(['dimension' => ['1ac' => ['values' => ['26,3']], '1bd' => ['values' => ['27,01']]]])]),
             $this->check($this->cutp, ['d1' => 10, 'd2' => 10, 'd3' => 10, 'd4' => 10, 'thickness_mm' => 1.3, 'ib_height_mm' => 0.2, 'p1' => 862]),
             $this->check($this->exsw, ['check_time' => '13:15', 'check_sheet' => $this->sheet()]),
         ])->assertOk();
@@ -149,7 +170,8 @@ class CsMtmCheckSheetTest extends TestCase
         $this->assertSame('STEM, STEERING K0JA', (string) $ws->getCell('G5')->getValue());
         $this->assertEquals(26.3, $ws->getCell('P8')->getValue(), 'satu hasil ukur di kolom "1"');
         $this->assertNull($ws->getCell('Q8')->getValue(), 'kolom 2–5 kertas dibiarkan kosong');
-        $this->assertSame('NG', (string) $ws->getCell('U8')->getValue());
+        $this->assertSame('OK', (string) $ws->getCell('U8')->getValue());
+        $this->assertSame('NG', (string) $ws->getCell('U9')->getValue());
         $this->assertSame('OK', (string) $ws->getCell('U32')->getValue(), 'item 10');
         $this->assertSame('OK', (string) $ws->getCell('U35')->getValue(), 'appearance 11');
         $this->assertNull($ws->getCell('U36')->getValue(), 'appearance kosong tetap kosong');

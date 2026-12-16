@@ -15,9 +15,32 @@ use Illuminate\Validation\Rule;
 
 class DashboardController extends Controller
 {
+    /** Halaman dashboard: production | quality | downtime (menu Dashboard punya 3 child). */
+    public const PAGES = ['production' => 'Production', 'quality' => 'Quality', 'downtime' => 'Downtime'];
+
+    /** Dashboard › Production: hasil, yield, shift, area, performa mesin, customer, KPI Repro. */
     public function index(Request $request, DashboardService $service)
     {
+        return $this->page($request, $service, 'production');
+    }
+
+    /** Dashboard › Quality: NC, reject, yield. */
+    public function quality(Request $request, DashboardService $service)
+    {
+        return $this->page($request, $service, 'quality');
+    }
+
+    /** Dashboard › Downtime: Set Up & Downtime untuk evaluasi (jam, frekuensi, penyebab, mesin). */
+    public function downtime(Request $request, DashboardService $service)
+    {
+        return $this->page($request, $service, 'downtime');
+    }
+
+    private function page(Request $request, DashboardService $service, string $page)
+    {
         return view('dashboard', $this->filterOptions() + [
+            'page' => $page,
+            'pageTitle' => self::PAGES[$page],
             'filters' => $service->filters($request->all()),
             'range' => DB::table('daily_machine_summaries')->selectRaw('MIN(production_date) min, MAX(production_date) max')->first(),
             'lastImport' => DB::table('import_batches')->where('status', 'done')->max('committed_at'),

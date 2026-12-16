@@ -1,5 +1,7 @@
-<x-layouts.app title="Dashboard">
+@php($kpiCols = ['production' => 'grid-cols-2 md:grid-cols-4', 'quality' => 'grid-cols-1 sm:grid-cols-3', 'downtime' => 'grid-cols-1 sm:grid-cols-3'][$page])
+<x-layouts.app :title="'Dashboard · '.$pageTitle">
 <div x-data="dashboard(@js([
+        'page' => $page,
         'filters' => $filters,
         'endpoint' => route('dashboard.data'),
         'detailEndpoint' => route('dashboard.downtime-detail'),
@@ -18,7 +20,7 @@
     @include('dashboard._filters')
 
     {{-- ===================== KPI ===================== --}}
-    <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
+    <div class="grid gap-3 {{ $kpiCols }}">
         <template x-for="k in kpis()" :key="k.key">
             <div class="card card-pad !py-4">
                 <div class="flex items-center justify-between gap-2">
@@ -43,34 +45,9 @@
         </template>
     </div>
 
-    {{-- ===================== CUTTING TIME PER MESIN ===================== --}}
-    <div class="card card-pad">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-            <div>
-                <div class="card-title flex items-center gap-1">Cutting time % per mesin
-            <x-info-tip>
-                <ul>
-                    <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100, per mesin</li>
-                    <li>Warna: hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75%</li>
-                    <li><b>Garis putus-putus / Rata-rata</b> = Cutting time ÷ Jam kerja semua mesin</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
-            </x-info-tip>
-            </div>
-                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · rincian downtime semua mesin terfilter ada di bawah, <b>klik batang</b> untuk rincian satu mesin</div>
-            </div>
-            <div class="text-right" x-show="d">
-                <div class="text-[11.5px]" style="color:var(--muted)">Rata-rata</div>
-                <div class="text-[20px] font-semibold leading-tight" x-text="pct(d?.kpi.cutting_pct)"></div>
-            </div>
-        </div>
-        <div id="ch-cutting-machine" class="mt-2 min-h-[340px] cursor-pointer"></div>
-    </div>
-
-    @include('dashboard._downtime_detail', ['anchor' => 'machine', 's' => 'dm'])
-
-    {{-- ===================== HASIL & YIELD ===================== --}}
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+    @if ($page === 'production')
+    {{-- ===================== HASIL PRODUKSI ===================== --}}
+    <div class="grid grid-cols-1 gap-3">
         <div class="card card-pad">
             <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="min-w-0">
@@ -79,11 +56,12 @@
                 <ul>
                     <li><b>Baik, NC, Reject</b> = jumlah pcs per hari / minggu / bulan (sesuai pilihan "Tampilkan per")</li>
                     <li><b>Persen</b> = pcs ÷ (Baik + NC + Reject) × 100</li>
+                    <li><b>Garis Cutting time</b> = Cutting time ÷ Jam kerja × 100 per periode (sumbu kanan)</li>
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih. Area &amp; mesin bisa difilter khusus untuk grafik ini.</div>
             </x-info-tip>
             </div>
-                    <div class="card-sub">Baik, NC, dan Reject (pcs) per <span x-text="periodLabel()"></span><span x-show="chartScope('production')" x-text="' · ' + chartScope('production')"></span></div>
+                    <div class="card-sub">Baik, NC, dan Reject (pcs, sumbu kiri) + garis Cutting time % (sumbu kanan) per <span x-text="periodLabel()"></span><span x-show="chartScope('production')" x-text="' · ' + chartScope('production')"></span></div>
                 </div>
                 <div class="seg shrink-0">
                     <button :class="prodMode==='stack' && 'on'" @click="prodMode='stack'; renderProduction()">Jumlah</button>
@@ -91,24 +69,225 @@
                 </div>
             </div>
             @include('dashboard._chart_filter', ['chart' => 'production'])
-            <div id="ch-production" class="mt-2 min-h-[300px]"></div>
-        </div>
-        <div class="card card-pad">
-            <div class="card-title flex items-center gap-1">Yield & cutting time
-            <x-info-tip>
-                <ul>
-                    <li><b>Yield %</b> = Σ (panjang hasil × (Baik + NC)) ÷ Σ (panjang bahan × qty bahan) × 100</li>
-                    <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih. Area &amp; mesin bisa difilter khusus untuk grafik ini.</div>
-            </x-info-tip>
+            <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]" style="color:var(--ink-2)" aria-hidden="true">
+                <template x-for="l in prodLegend()" :key="l.name">
+                    <span class="inline-flex items-center gap-1.5">
+                        <span :class="l.line ? 'w-4 h-[3px] rounded-full' : 'w-2.5 h-2.5 rounded-full'" :style="'background:' + l.color"></span><span x-text="l.name"></span>
+                    </span>
+                </template>
             </div>
-            <div class="card-sub">Yield = (Baik + NC) × panjang hasil ÷ bahan baku · Cutting time = (jam kerja − downtime) ÷ jam kerja<span x-show="chartScope('yield')" x-text="' · ' + chartScope('yield')"></span></div>
-            @include('dashboard._chart_filter', ['chart' => 'yield'])
-            <div id="ch-yield" class="mt-2 min-h-[300px]"></div>
+            <div id="ch-production" class="min-h-[300px]"></div>
         </div>
     </div>
 
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Perbandingan shift
+            <x-info-tip>
+                <ul>
+                    <li><b>Grafik</b> = pcs Baik, NC, Reject per shift</li>
+                    <li><b>Cutting</b> = Cutting time ÷ Jam kerja × 100</li>
+                    <li><b>NC / Reject</b> = pcs ÷ total pcs × 100</li>
+                    <li><b>DT</b> = jam downtime</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">Hasil per shift</div>
+            <div id="ch-shift" class="mt-1 min-h-[200px]"></div>
+            <div class="overflow-x-auto -mx-1">
+            <table class="tbl tbl-compact mt-1">
+                <thead><tr><th>Shift</th><th class="num" title="Cutting time">Cutting</th><th class="num">NC</th><th class="num">Reject</th><th class="num" title="Downtime">DT</th></tr></thead>
+                <tbody>
+                <template x-for="s in (d?.shifts || [])" :key="s.shift">
+                    <tr><td x-text="'Shift ' + s.shift"></td><td class="num" x-text="pct(s.cutting_pct)"></td><td class="num" x-text="pct(s.nc_pct)"></td>
+                        <td class="num" x-text="pct(s.reject_pct)"></td><td class="num" x-text="num(s.downtime_hours) + ' j'"></td></tr>
+                </template>
+                </tbody>
+            </table>
+            </div>
+        </div>
+        <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Perbandingan area
+            <x-info-tip>
+                <ul>
+                    <li><b>Grafik</b> = pcs Baik, NC, Reject per area</li>
+                    <li>Daftar mesin = mesin yang berproduksi di area itu, dengan total pcs baik</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">Hasil per area · mesin yang berproduksi di tiap area</div>
+            <div id="ch-area" class="mt-2 min-h-[260px]"></div>
+            <div class="space-y-2 mt-1">
+                <template x-for="a in (d?.areas || [])" :key="a.area">
+                    <div class="text-[12.5px]">
+                        <div class="flex justify-between gap-2">
+                            <b x-text="a.area"></b>
+                            <span style="color:var(--muted)" x-text="a.machines.length + ' mesin · ' + short(a.ok) + ' pcs baik'"></span>
+                        </div>
+                        <div class="mt-0.5 leading-relaxed" style="color:var(--ink-2)" x-text="a.machines.map(m => m.code).join(', ')"></div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
+        <div class="card xl:col-span-2 flex flex-col">
+            <div class="card-pad !pb-2">
+                <div class="card-title flex items-center gap-1">Produktivitas per mesin
+            <x-info-tip>
+                <ul>
+                    <li><b>Baik</b> = total pcs baik · <b>Ton</b> = berat baik ÷ 1.000</li>
+                    <li><b>Jam kerja</b> = total waktu kerja (jam)</li>
+                    <li><b>Cutting time</b> = Cutting time ÷ Jam kerja × 100 (hijau ≥ 85%, kuning ≥ 75%)</li>
+                    <li><b>Capaian</b> = kapasitas cutting ÷ kapasitas × 100</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+                <div class="card-sub">Klik judul kolom untuk mengurutkan</div>
+            </div>
+            <div class="overflow-auto max-h-[460px] px-2 pb-2">
+                <table class="tbl">
+                    <thead><tr>
+                        <template x-for="c in machineCols" :key="c.key">
+                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key)">
+                                <span x-text="c.label"></span><span x-show="sort.key===c.key" x-text="sort.dir>0 ? ' ↑' : ' ↓'"></span>
+                            </th>
+                        </template>
+                    </tr></thead>
+                    <tbody>
+                    <template x-for="m in sortedMachines()" :key="m.id">
+                        <tr class="cursor-pointer" @click="f.machine_ids = [String(m.id)]; load()" title="Klik untuk tampilkan mesin ini saja">
+                            <td class="font-medium" x-text="m.code"></td>
+                            <td x-text="m.area || '-'"></td>
+                            <td class="num" x-text="num(m.ok)"></td>
+                            <td class="num" x-text="num(m.ok_kg / 1000, 1)"></td>
+                            <td class="num" x-text="num(m.working_hours, 1)"></td>
+                            <td class="num"><span class="chip" :class="badge(m.cutting_pct, 85, 75)" x-text="pct(m.cutting_pct)"></span></td>
+                            <td class="num" x-text="pct(m.achievement)"></td>
+                        </tr>
+                    </template>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Customer teratas
+            <x-info-tip>
+                <ul>
+                    <li><b>Batang</b> = total pcs baik per customer, 8 terbesar</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">Hasil baik (pcs)<span x-show="cfg.customerUrl"> · <b>klik</b> untuk detail customer</span></div>
+            <div id="ch-customers" class="mt-2 min-h-[380px]" :class="cfg.customerUrl && 'cursor-pointer'"></div>
+        </div>
+    </div>
+
+    @if (auth()->user()->hasRole('produksi'))
+        @include('dashboard._kpi_repro')
+    @endif
+    @elseif ($page === 'quality')
+    {{-- ===================== TREN KUALITAS ===================== --}}
+    <div class="card card-pad">
+        <div class="card-title flex items-center gap-1">Tren kualitas
+            <x-info-tip>
+                <ul>
+                    <li><b>Garis Yield</b> = Σ (panjang hasil × (Baik + NC)) ÷ Σ (panjang bahan × qty bahan) × 100 (sumbu kiri)</li>
+                    <li><b>Batang NC % / Reject %</b> = pcs ÷ total pcs × 100 per periode (sumbu kanan)</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih. Area &amp; mesin bisa difilter khusus untuk grafik ini.</div>
+            </x-info-tip>
+        </div>
+        <div class="card-sub">Yield (garis, sumbu kiri) + NC % dan Reject % (batang, sumbu kanan) per <span x-text="periodLabel()"></span><span x-show="chartScope('yield')" x-text="' · ' + chartScope('yield')"></span></div>
+        @include('dashboard._chart_filter', ['chart' => 'yield'])
+        <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]" style="color:var(--ink-2)" aria-hidden="true">
+            <template x-for="l in qualLegend()" :key="l.name">
+                <span class="inline-flex items-center gap-1.5">
+                    <span :class="l.line ? 'w-4 h-[3px] rounded-full' : 'w-2.5 h-2.5 rounded-full'" :style="'background:' + l.color"></span><span x-text="l.name"></span>
+                </span>
+            </template>
+        </div>
+        <div id="ch-yield" class="min-h-[320px]"></div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Pareto reject · 10 jenis teratas
+            <x-info-tip>
+                <ul>
+                    <li><b>Batang</b> = total pcs reject per jenis, 10 terbesar</li>
+                    <li><b>% share</b> = pcs jenis itu ÷ total pcs reject <b>semua</b> jenis (bukan hanya 10 teratas) × 100</li>
+                    <li><b>kum (% kumulatif)</b> = jumlah share dari jenis terbesar sampai jenis itu</li>
+                    <li>Kode mesin di ujung batang = mesin penyumbang reject terbanyak</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">Jumlah pcs reject per jenis · % share · kum = % kumulatif · nama mesin penyumbang di ujung batang</div>
+            <div id="ch-defect-pareto" class="mt-2 min-h-[340px]"></div>
+        </div>
+        <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Penyebab NC
+            <x-info-tip>
+                <ul>
+                    <li><b>Potongan</b> = total pcs NC per keterangan penyebab NC, 5 terbesar; sisanya digabung jadi "Lainnya"</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih — kolom NC &amp; penyebab NC.</div>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">NC = barang tidak sesuai (umumnya kondisi bahan)</div>
+            <div id="ch-nc" class="mt-2 min-h-[300px]"></div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 gap-3">
+        <div class="card flex flex-col">
+            <div class="card-pad !pb-2">
+                <div class="card-title flex items-center gap-1">Kualitas per mesin
+            <x-info-tip>
+                <ul>
+                    <li><b>Total</b> = Baik + NC + Reject (pcs)</li>
+                    <li><b>NC % / Reject %</b> = pcs ÷ total pcs × 100 · hijau ≤ rata-rata periode, kuning sampai 1,5× rata-rata, merah di atasnya</li>
+                    <li><b>Yield</b> = Σ (panjang hasil × (Baik + NC)) ÷ Σ (panjang bahan × qty bahan) × 100</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+                <div class="card-sub">Diurutkan dari reject % terbesar · klik judul kolom untuk mengurutkan</div>
+            </div>
+            <div class="overflow-auto max-h-[460px] px-2 pb-2">
+                <table class="tbl">
+                    <thead><tr>
+                        <template x-for="c in machineCols" :key="c.key">
+                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key)">
+                                <span x-text="c.label"></span><span x-show="sort.key===c.key" x-text="sort.dir>0 ? ' ↑' : ' ↓'"></span>
+                            </th>
+                        </template>
+                    </tr></thead>
+                    <tbody>
+                    <template x-for="m in sortedMachines()" :key="m.id">
+                        <tr class="cursor-pointer" @click="f.machine_ids = [String(m.id)]; load()" title="Klik untuk tampilkan mesin ini saja">
+                            <td class="font-medium" x-text="m.code"></td>
+                            <td x-text="m.area || '-'"></td>
+                            <td class="num" x-text="num(m.total)"></td>
+                            <td class="num" x-text="num(m.nc)"></td>
+                            <td class="num"><span class="chip" :class="badgeVsAvg(m.nc_pct, d?.kpi?.nc_pct)" x-text="pct(m.nc_pct)"></span></td>
+                            <td class="num" x-text="num(m.reject)"></td>
+                            <td class="num"><span class="chip" :class="badgeVsAvg(m.reject_pct, d?.kpi?.reject_pct)" x-text="pct(m.reject_pct)"></span></td>
+                            <td class="num" x-text="pct(m.yield_sap)"></td>
+                        </tr>
+                    </template>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    @else
     {{-- ===================== DOWNTIME ===================== --}}
     <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
         <div class="card card-pad xl:col-span-2">
@@ -158,152 +337,122 @@
             <div id="ch-downtime-pareto" class="mt-2 min-h-[340px] cursor-pointer"></div>
         </div>
         <div class="card card-pad">
-            <div class="card-title flex items-center gap-1">Pareto reject · 10 jenis teratas
+            <div class="card-title flex items-center gap-1">Paling sering terjadi · 10 kolom DT teratas
             <x-info-tip>
                 <ul>
-                    <li><b>Batang</b> = total pcs reject per jenis, 10 terbesar</li>
-                    <li><b>% share</b> = pcs jenis itu ÷ total pcs reject <b>semua</b> jenis (bukan hanya 10 teratas) × 100</li>
-                    <li><b>kum (% kumulatif)</b> = jumlah share dari jenis terbesar sampai jenis itu</li>
-                    <li>Kode mesin di ujung batang = mesin penyumbang reject terbanyak</li>
+                    <li><b>Batang</b> = jumlah kejadian per kolom DT (Set Up &amp; Downtime), 10 terbanyak</li>
+                    <li><b>Kejadian</b> = tiap kolom DT yang terisi per mesin, shift &amp; hari</li>
+                    <li><b>% share</b> = kejadian kolom itu ÷ total kejadian semua kolom × 100; <b>kum</b> = % kumulatif</li>
                 </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+                <div class="info-src">Sumber: data produksi hasil import Excel (sheet DT), sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
             </div>
-            <div class="card-sub">Jumlah pcs reject per jenis · % share · kum = % kumulatif · nama mesin penyumbang di ujung batang</div>
-            <div id="ch-defect-pareto" class="mt-2 min-h-[340px]"></div>
+            <div class="card-sub">Masalah yang paling sering muncul walau menitnya kecil · <b>klik batang</b> untuk rinciannya</div>
+            <div id="ch-downtime-freq" class="mt-2 min-h-[340px] cursor-pointer"></div>
         </div>
     </div>
 
     @include('dashboard._downtime_detail', ['anchor' => 'pareto', 's' => 'dt'])
 
-    {{-- ===================== NC / SHIFT / AREA ===================== --}}
-    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-        <div class="card card-pad">
-            <div class="card-title flex items-center gap-1">Penyebab NC
-            <x-info-tip>
-                <ul>
-                    <li><b>Potongan</b> = total pcs NC per keterangan penyebab NC, 5 terbesar; sisanya digabung jadi "Lainnya"</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih — kolom NC &amp; penyebab NC.</div>
-            </x-info-tip>
+    {{-- ===================== EVALUASI DOWNTIME ===================== --}}
+    <div class="card flex flex-col">
+        <div class="card-pad !pb-3 flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+                <div class="card-title flex items-center gap-1">Evaluasi Set Up &amp; Downtime
+                <x-info-tip>
+                    <ul>
+                        <li><b>Jam</b> = total menit kolom DT ÷ 60</li>
+                        <li><b>Kejadian</b> = tiap kolom DT yang terisi per mesin, shift &amp; hari</li>
+                        <li><b>Rata-rata</b> = total menit ÷ kejadian (lama satu kejadian)</li>
+                        <li><b>% kelompok</b> = jam kolom itu ÷ total jam kelompoknya (Set Up atau Downtime) × 100</li>
+                        <li><b>Prioritas</b>: <i>Besar &amp; sering</i> = jam dan kejadian sama-sama di atas rata-rata semua penyebab; <i>Lama</i> = jam besar tapi jarang; <i>Sering</i> = sering tapi singkat; <i>Pantau</i> = sisanya</li>
+                    </ul>
+                    <div class="info-src">Sumber: data produksi hasil import Excel (sheet DT), sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+                </x-info-tip>
+                </div>
+                <div class="card-sub">Semua penyebab, urut jam terbesar · klik judul kolom untuk mengurutkan · <b>klik baris</b> untuk rincian mesin &amp; catatan</div>
             </div>
-            <div class="card-sub">NC = barang tidak sesuai (umumnya kondisi bahan)</div>
-            <div id="ch-nc" class="mt-2 min-h-[300px]"></div>
+            <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div class="seg">
+                    <template x-for="c in [{ key: '', name: 'Semua' }, { key: 'downtime', name: 'Downtime' }, { key: 'setup', name: 'Set Up' }]" :key="c.key">
+                        <button type="button" :class="ev.cat === c.key && 'on'" @click="ev.cat = c.key" x-text="c.name"></button>
+                    </template>
+                </div>
+                <input type="search" class="input !h-9 w-full sm:w-56" placeholder="Cari penyebab / mesin" x-model.debounce.200ms="ev.q" aria-label="Cari penyebab atau mesin">
+            </div>
         </div>
-        <div class="card card-pad">
-            <div class="card-title flex items-center gap-1">Perbandingan shift
-            <x-info-tip>
-                <ul>
-                    <li><b>Grafik</b> = pcs Baik, NC, Reject per shift</li>
-                    <li><b>Cutting</b> = Cutting time ÷ Jam kerja × 100</li>
-                    <li><b>NC / Reject</b> = pcs ÷ total pcs × 100</li>
-                    <li><b>DT</b> = jam downtime</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
-            </x-info-tip>
-            </div>
-            <div class="card-sub">Hasil per shift</div>
-            <div id="ch-shift" class="mt-1 min-h-[200px]"></div>
-            <div class="overflow-x-auto -mx-1">
-            <table class="tbl tbl-compact mt-1">
-                <thead><tr><th>Shift</th><th class="num" title="Cutting time">Cutting</th><th class="num">NC</th><th class="num">Reject</th><th class="num" title="Downtime">DT</th></tr></thead>
+        <div class="px-4 pb-3 grid grid-cols-1 sm:grid-cols-3 gap-2" x-show="d">
+            <template x-for="t in evalHighlights()" :key="t.key">
+                <button type="button" class="ev-high" :style="'--tone:' + t.tone" @click="t.row && openEval(t.row)" :disabled="!t.row">
+                    <span class="ev-high-label" x-text="t.label"></span>
+                    <span class="ev-high-name" x-text="t.row ? t.row.name : '—'"></span>
+                    <span class="ev-high-sub" x-text="t.row ? t.text(t.row) : 'Tidak ada data'"></span>
+                </button>
+            </template>
+        </div>
+        <div class="overflow-auto max-h-[560px] px-2 pb-2">
+            <table class="tbl">
+                <thead><tr>
+                    <th>Penyebab (kolom DT)</th>
+                    <template x-for="c in evalCols" :key="c.key">
+                        <th class="th-sort num" @click="evalSortBy(c.key)"><span x-text="c.label"></span><span x-show="ev.sort === c.key" x-text="ev.dir > 0 ? ' ↑' : ' ↓'"></span></th>
+                    </template>
+                    <th>Prioritas</th>
+                    <th>Mesin terbanyak</th>
+                </tr></thead>
                 <tbody>
-                <template x-for="s in (d?.shifts || [])" :key="s.shift">
-                    <tr><td x-text="'Shift ' + s.shift"></td><td class="num" x-text="pct(s.cutting_pct)"></td><td class="num" x-text="pct(s.nc_pct)"></td>
-                        <td class="num" x-text="pct(s.reject_pct)"></td><td class="num" x-text="num(s.downtime_hours) + ' j'"></td></tr>
+                <template x-for="r in evalRows()" :key="r.category_key + r.name">
+                    <tr class="cursor-pointer" @click="openEval(r)" title="Klik untuk rincian mesin & catatan">
+                        <td class="min-w-[180px]">
+                            <div class="font-medium" x-text="r.name"></div>
+                            <span class="chip !text-[11px] mt-0.5" :class="r.category_key === 'setup' ? 'chip-warn' : 'chip-crit'" x-text="r.category"></span>
+                        </td>
+                        <td class="num font-semibold" x-text="num(r.hours, 1)"></td>
+                        <td class="num" x-text="num(r.occurrences) + '×'"></td>
+                        <td class="num" x-text="r.avg_minutes === null ? '–' : num(r.avg_minutes, 1) + ' mnt'"></td>
+                        <td class="num">
+                            <div class="flex items-center justify-end gap-2">
+                                <span class="ev-bar hidden md:block"><span :style="'width:' + Math.min(100, r.share) + '%'"></span></span>
+                                <span x-text="pct(r.share)"></span>
+                            </div>
+                        </td>
+                        <td><span class="chip !text-[11px] whitespace-nowrap" :class="evalPriority(r).chip" x-text="evalPriority(r).label"></span></td>
+                        <td class="text-[12.5px] min-w-[200px]" style="color:var(--ink-2)" x-text="r.machines.map(m => m.code + ' ' + num(m.hours, 1) + ' j').join(' · ')"></td>
+                    </tr>
                 </template>
+                <tr x-show="d && !evalRows().length"><td colspan="7" class="text-center py-8" style="color:var(--muted)">Tidak ada Set Up / Downtime untuk filter ini</td></tr>
                 </tbody>
             </table>
-            </div>
-        </div>
-        <div class="card card-pad md:col-span-2 xl:col-span-1">
-            <div class="card-title flex items-center gap-1">Perbandingan area
-            <x-info-tip>
-                <ul>
-                    <li><b>Grafik</b> = pcs Baik, NC, Reject per area</li>
-                    <li>Daftar mesin = mesin yang berproduksi di area itu, dengan total pcs baik</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
-            </x-info-tip>
-            </div>
-            <div class="card-sub">Hasil per area · mesin yang berproduksi di tiap area</div>
-            <div id="ch-area" class="mt-2 min-h-[260px]"></div>
-            <div class="space-y-2 mt-1">
-                <template x-for="a in (d?.areas || [])" :key="a.area">
-                    <div class="text-[12.5px]">
-                        <div class="flex justify-between gap-2">
-                            <b x-text="a.area"></b>
-                            <span style="color:var(--muted)" x-text="a.machines.length + ' mesin · ' + short(a.ok) + ' pcs baik'"></span>
-                        </div>
-                        <div class="mt-0.5 leading-relaxed" style="color:var(--ink-2)" x-text="a.machines.map(m => m.code).join(', ')"></div>
-                    </div>
-                </template>
-            </div>
         </div>
     </div>
 
-    {{-- Yield SAP vs data lapangan: disembunyikan sementara (data tetap dihitung di DashboardService::sapCompare). --}}
+    @include('dashboard._downtime_detail', ['anchor' => 'eval', 's' => 'dt'])
 
-    {{-- ===================== PERFORMA MESIN + CUSTOMER ===================== --}}
-    <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div class="card xl:col-span-2 flex flex-col">
-            <div class="card-pad !pb-2">
-                <div class="card-title flex items-center gap-1">Performa per mesin
+    {{-- ===================== CUTTING TIME PER MESIN ===================== --}}
+    <div class="card card-pad">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+                <div class="card-title flex items-center gap-1">Cutting time % per mesin
             <x-info-tip>
                 <ul>
-                    <li><b>Baik</b> = total pcs baik</li>
-                    <li><b>NC / Reject</b> = pcs ÷ total pcs × 100</li>
-                    <li><b>Downtime</b> = jam downtime (menit ÷ 60)</li>
-                    <li><b>Cutting time</b> = Cutting time ÷ Jam kerja × 100 (hijau ≥ 85%, kuning ≥ 75%)</li>
-                    <li><b>Yield</b> = Σ (panjang hasil × (Baik + NC)) ÷ Σ (panjang bahan × qty bahan) × 100</li>
+                    <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100, per mesin</li>
+                    <li>Warna: hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75%</li>
+                    <li><b>Garis putus-putus / Rata-rata</b> = Cutting time ÷ Jam kerja semua mesin</li>
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
             </div>
-                <div class="card-sub">Klik judul kolom untuk mengurutkan</div>
+                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · rincian downtime semua mesin terfilter ada di bawah, <b>klik batang</b> untuk rincian satu mesin</div>
             </div>
-            <div class="overflow-auto max-h-[460px] px-2 pb-2">
-                <table class="tbl">
-                    <thead><tr>
-                        <template x-for="c in machineCols" :key="c.key">
-                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key)">
-                                <span x-text="c.label"></span><span x-show="sort.key===c.key" x-text="sort.dir>0 ? ' ↑' : ' ↓'"></span>
-                            </th>
-                        </template>
-                    </tr></thead>
-                    <tbody>
-                    <template x-for="m in sortedMachines()" :key="m.id">
-                        <tr class="cursor-pointer" @click="f.machine_ids = [String(m.id)]; load()" title="Klik untuk tampilkan mesin ini saja">
-                            <td class="font-medium" x-text="m.code"></td>
-                            <td x-text="m.area || '-'"></td>
-                            <td class="num" x-text="num(m.ok)"></td>
-                            <td class="num" x-text="pct(m.nc_pct)"></td>
-                            <td class="num" x-text="pct(m.reject_pct)"></td>
-                            <td class="num" x-text="num(m.downtime_hours)"></td>
-                            <td class="num"><span class="chip" :class="badge(m.cutting_pct, 85, 75)" x-text="pct(m.cutting_pct)"></span></td>
-                            <td class="num" x-text="pct(m.yield_sap)"></td>
-                        </tr>
-                    </template>
-                    </tbody>
-                </table>
+            <div class="text-right" x-show="d">
+                <div class="text-[11.5px]" style="color:var(--muted)">Rata-rata</div>
+                <div class="text-[20px] font-semibold leading-tight" x-text="pct(d?.kpi.cutting_pct)"></div>
             </div>
         </div>
-        <div class="card card-pad">
-            <div class="card-title flex items-center gap-1">Customer teratas
-            <x-info-tip>
-                <ul>
-                    <li><b>Batang</b> = total pcs baik per customer, 8 terbesar</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
-            </x-info-tip>
-            </div>
-            <div class="card-sub">Hasil baik (pcs)<span x-show="cfg.customerUrl"> · <b>klik</b> untuk detail customer</span></div>
-            <div id="ch-customers" class="mt-2 min-h-[380px]" :class="cfg.customerUrl && 'cursor-pointer'"></div>
-        </div>
+        <div id="ch-cutting-machine" class="mt-2 min-h-[340px] cursor-pointer"></div>
     </div>
 
-    @if (auth()->user()->hasRole('produksi'))
-        @include('dashboard._kpi_repro')
+    @include('dashboard._downtime_detail', ['anchor' => 'machine', 's' => 'dm'])
     @endif
 
 </div>

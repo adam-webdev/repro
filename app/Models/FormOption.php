@@ -51,6 +51,43 @@ class FormOption extends Model
         return static::where('group', $group)->where('label', self::VISUAL_PIPE)->value('id');
     }
 
+    /**
+     * Kelompok pilihan per form (halaman Data master › Pilihan form karu). Set Up, Bongkar & Downtime = menit hilang
+     * di Form Rekapan (terhubung ke kolom DT Excel); kelompok lain hanya ceklis.
+     *
+     * @var array<string, array{label: string, groups: list<string>}>
+     */
+    public const FORMS = [
+        'rekapan' => ['label' => 'Form Rekapan', 'groups' => ['setup', 'bongkar', 'dt']],
+        'supervisor' => ['label' => 'Form Daily Supervisor', 'groups' => ['jig', 'visual', 'compliance']],
+        'packing' => ['label' => 'Daily Supervisor Packing', 'groups' => ['packaging', 'packing_type', 'packing_compliance']],
+        'repair' => ['label' => 'Repair', 'groups' => ['repair_type', 'repair_tool', 'repair_department', 'repair_compliance']],
+    ];
+
+    /** Kelompok yang menit-nya dihitung (Set Up / Downtime) dan terhubung ke kolom DT Excel. */
+    public const TIME_GROUPS = ['setup', 'bongkar', 'dt'];
+
+    /**
+     * Label yang dipakai logika aplikasi (ukuran jig, tanpa jig, foto visual pipa, isian "Lain-lain"):
+     * labelnya tidak boleh diubah dan pilihannya tidak boleh dinonaktifkan.
+     *
+     * @return list<string>
+     */
+    public static function systemLabels(string $group): array
+    {
+        return match ($group) {
+            'jig' => [...self::JIG_WITH_SIZE, self::NO_JIG],
+            'compliance', 'packing_compliance', 'repair_compliance' => [self::VISUAL_PIPE],
+            'repair_type' => [self::OTHER],
+            default => [],
+        };
+    }
+
+    public function isSystem(): bool
+    {
+        return in_array($this->label, self::systemLabels($this->group), true);
+    }
+
     public function downtimeReason()
     {
         return $this->belongsTo(DowntimeReason::class);

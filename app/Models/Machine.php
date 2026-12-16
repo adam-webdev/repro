@@ -9,12 +9,13 @@ class Machine extends Model
 {
     protected $guarded = [];
 
+    protected $casts = ['is_active' => 'boolean'];
+
     public function area()
     {
         return $this->belongsTo(Area::class);
     }
 
-    /** Jenis mesin untuk form karu: laser | exs | umum (dari awalan kode). */
     /**
      * Mesin aktif untuk form Packing / Repair (lihat production.process_machines).
      *
@@ -31,6 +32,7 @@ class Machine extends Model
         return array_column(config('production.process_machines'), 'type');
     }
 
+    /** Jenis mesin untuk form karu: laser | exs | umum (dari awalan kode). */
     public static function formType(string $code): string
     {
         $prefix = strtoupper(strtok($code, '-'));

@@ -1,7 +1,8 @@
 {{--
     Check sheet CS MTM (mesin EXSW) untuk satu pengecekan `c` (indeks `i`), mengikuti kolom J–U kertas 01/CS/MTM/I/2023:
     No · Inspection item · Standard (nominal, toleransi) · Instrument · titik · satu hasil ukur · Judge OK / NG.
-    Item 1–10 wajib (1 angka desimal + judge), appearance 11–15 hanya judge (opsional).
+    Item 1–10 wajib 1 angka desimal; judge otomatis (OK di dalam batas toleransi, NG merah bila melebihi / kurang).
+    Appearance 11–15 hanya judge (opsional).
 --}}
 <div class="cs-sheet space-y-3 w-full md:w-max md:max-w-full">
     <div class="flex flex-wrap items-center gap-2">
@@ -10,7 +11,7 @@
         <span class="chip chip-muted !text-[11.5px] tabular-nums" x-text="sheetProgress(c).done + '/' + sheetProgress(c).total + ' terisi'"></span>
         <span class="chip chip-crit !text-[11.5px]" x-show="sheetProgress(c).ng" x-cloak x-text="sheetProgress(c).ng + ' NG'"></span>
     </div>
-    <p class="text-[12px]" style="color:var(--ink-2)">Item 1–10: hasil ukur wajib angka desimal (boleh 0, maks. 2 angka di belakang koma, mis. 26,45) dan Judge wajib OK / NG. Appearance 11–15 opsional.</p>
+    <p class="text-[12px]" style="color:var(--ink-2)">Item 1–10: hasil ukur wajib angka desimal (boleh 0, maks. 2 angka di belakang koma, mis. 26,45). Judge terisi otomatis: <b>OK</b> bila di dalam batas toleransi, <b style="color:var(--bad)">NG</b> bila melebihi / kurang. Appearance 11–15 opsional.</p>
     <span class="field-err" :data-error="sheetErrCount(i) ? 1 : null" x-show="sheetErrCount(i)" x-cloak
           x-text="err(`checks.${i}.check_sheet`) || (sheetErrCount(i) + ' isian check sheet belum lengkap / salah (ditandai merah).')"></span>
 
@@ -28,6 +29,7 @@
                         <div>
                             <span class="font-semibold" x-text="r.no + '. ' + r.item"></span>
                             <span class="block text-[11.5px]" style="color:var(--muted)" x-text="r.nominal + ' (' + r.tolerance + ') · ' + r.instrument"></span>
+                            <span class="block text-[11.5px] tabular-nums" style="color:var(--ink-2)" x-text="'Batas OK: ' + limitText(r)"></span>
                         </div>
                     </template>
                     <span class="chip chip-muted !text-[11px] mt-0.5" x-show="r.point" x-text="'Titik ' + r.point"></span>
@@ -35,19 +37,16 @@
                 <div class="grid grid-cols-[1fr_104px] md:contents gap-1.5">
                     <template x-for="(v, n) in c.check_sheet.dimension[r.key].values" :key="n">
                         <input type="text" inputmode="decimal" class="input sheet-num !px-1 !text-[14px] md:!text-[15px] text-center w-full tabular-nums" placeholder="0,00"
-                               :value="v" @input="c.check_sheet.dimension[r.key].values[n] = cleanDecimal($event.target.value); $event.target.value = c.check_sheet.dimension[r.key].values[n]"
+                               :value="v" @input="c.check_sheet.dimension[r.key].values[n] = cleanDecimal($event.target.value); $event.target.value = c.check_sheet.dimension[r.key].values[n]; autoJudge(r, c.check_sheet.dimension[r.key])"
                                :aria-label="'Hasil ukur ' + r.no + ' ' + r.item + ' ' + r.point"
-                               :class="err(`checks.${i}.check_sheet.dimension.${r.key}.values.${n}`) && 'is-invalid'"
+                               :class="(err(`checks.${i}.check_sheet.dimension.${r.key}.values.${n}`) && 'is-invalid') || (c.check_sheet.dimension[r.key].judge === 'NG' && 'cs-ng')"
                                :data-error="err(`checks.${i}.check_sheet.dimension.${r.key}.values.${n}`) ? 1 : null"
                                :title="err(`checks.${i}.check_sheet.dimension.${r.key}.values.${n}`)">
                     </template>
-                    <div class="seg-lg !p-[2px]" role="group" :aria-label="'Judge ' + r.no + ' ' + r.point"
-                         :class="err(`checks.${i}.check_sheet.dimension.${r.key}.judge`) && 'is-invalid border'"
-                         :data-error="err(`checks.${i}.check_sheet.dimension.${r.key}.judge`) ? 1 : null"
-                         :title="err(`checks.${i}.check_sheet.dimension.${r.key}.judge`)">
-                        <button type="button" class="!h-8 !text-[13px] conform-ok" :class="c.check_sheet.dimension[r.key].judge === 'OK' && 'on'" @click="c.check_sheet.dimension[r.key].judge = 'OK'">OK</button>
-                        <button type="button" class="!h-8 !text-[13px] conform-ng" :class="c.check_sheet.dimension[r.key].judge === 'NG' && 'on'" @click="c.check_sheet.dimension[r.key].judge = 'NG'">NG</button>
-                    </div>
+                    <div class="cs-judge" role="status" :aria-label="'Judge ' + r.no + ' ' + r.point"
+                         :class="{ 'is-ok': c.check_sheet.dimension[r.key].judge === 'OK', 'is-ng': c.check_sheet.dimension[r.key].judge === 'NG' }"
+                         :title="c.check_sheet.dimension[r.key].judge === 'NG' ? 'Di luar batas toleransi (' + limitText(r) + ')' : 'Judge otomatis dari batas toleransi (' + limitText(r) + ')'"
+                         x-text="c.check_sheet.dimension[r.key].judge || '–'"></div>
                 </div>
             </div>
         </template>

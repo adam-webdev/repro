@@ -19,27 +19,43 @@
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="min-h-screen" x-data="{ nav: false }" @keydown.window.ctrl.b.prevent="window.toggleSidebar()">
+<div class="brand-strip" aria-hidden="true"></div>
 @php
     $u = auth()->user();
-    $sections = [
-        [null, [['dashboard', 'Dashboard', 'layout-dashboard', 'dashboard', true]]],
-        ['Planning', [
-            ['schedules.index', 'Schedule produksi', 'calendar-days', 'schedules.*', $u->hasRole('karu', 'produksi')],
+    // Menu bertingkat: [kunci, label parent, ikon, [[route, label, ikon, pola route aktif, boleh lihat], ...]]
+    $groups = [
+        ['dashboard', 'Dashboard', 'layout-dashboard', [
+            ['dashboard', 'Production', 'factory', 'dashboard', true],
+            ['dashboard.quality', 'Quality', 'shield-check', 'dashboard.quality', true],
+            ['dashboard.downtime', 'Downtime', 'timer', 'dashboard.downtime', true],
         ]],
-        ['Form karu', [
-            ['forms.monitoring', 'Monitoring karu', 'activity', 'forms.monitoring*', $u->hasRole('karu', 'produksi')],
-            ['forms.production.index', 'Form rekapan', 'clipboard-list', 'forms.production.*', $u->hasRole('karu', 'produksi')],
-            ['forms.evaluation.index', 'Form daily supervisor', 'clipboard-check', 'forms.evaluation.*', $u->hasRole('karu', 'produksi')],
+        ['planning', 'Planning', 'calendar-days', [
+            ['schedules.index', 'Jadwal Produksi', 'calendar-days', 'schedules.*', $u->hasRole('karu', 'produksi')],
         ]],
-        ['Data produksi', [
-            ['imports.index', 'Import data', 'upload', 'imports.*', $u->hasRole('produksi')],
-            ['reports.index', 'Tabel data', 'sheet', 'reports.*|orders.*', $u->hasRole('produksi')],
+        ['karu', 'Form Karu', 'clipboard-list', [
+            ['forms.monitoring', 'Monitoring Karu', 'activity', 'forms.monitoring*', $u->hasRole('karu', 'produksi')],
+            ['forms.production.index', 'Form Rekapitulasi', 'clipboard-list', 'forms.production.*', $u->hasRole('karu', 'produksi')],
+            ['forms.evaluation.index', 'Form Daily Supervisor', 'clipboard-check', 'forms.evaluation.*', $u->hasRole('karu', 'produksi')],
         ]],
-        ['Admin', [
-            ['employees.index', 'Karyawan & akun', 'users', 'employees.*', $u->isMaster()],
-            ['activity.index', 'Log aktivitas', 'history', 'activity.*', $u->isMaster()],
+        ['produksi', 'Data Produksi', 'sheet', [
+            ['imports.index', 'Import Data', 'upload', 'imports.*', $u->hasRole('produksi')],
+            ['reports.index', 'Tabel Data', 'sheet', 'reports.*|orders.*', $u->hasRole('produksi')],
+        ]],
+        ['master', 'Data Master', 'database', [
+            ['master.machines.index', 'Mesin', 'settings-2', 'master.machines.*', $u->isMaster()],
+            ['master.materials.index', 'Material', 'package', 'master.materials.*', $u->isMaster()],
+            ['master.customers.index', 'Customer', 'building-2', 'master.customers.*', $u->isMaster()],
+            ['master.options.index', 'Pilihan Form Karu', 'list-checks', 'master.options.*', $u->isMaster()],
+        ]],
+        ['admin', 'Admin', 'users', [
+            ['employees.index', 'Karyawan & Akun', 'users', 'employees.*', $u->isMaster()],
+            ['activity.index', 'Log Aktivitas', 'history', 'activity.*', $u->isMaster()],
         ]],
     ];
+    $groups = collect($groups)
+        ->map(fn ($g) => [$g[0], $g[1], $g[2], collect($g[3])->filter(fn ($l) => $l[4])->map(fn ($l) => [...$l, request()->routeIs(...explode('|', $l[3]))])->values()->all()])
+        ->filter(fn ($g) => $g[3])->values();
+    $activeGroup = $groups->first(fn ($g) => collect($g[3])->contains(fn ($l) => $l[5]))[0] ?? null;
     $initials = collect(explode(' ', $u->name))->filter()->take(2)->map(fn ($w) => mb_substr($w, 0, 1))->join('');
 @endphp
 
@@ -62,20 +78,29 @@
             <button type="button" class="icon-btn lg:hidden" @click="nav=false" aria-label="Tutup menu"><x-icon name="x" :size="18" /></button>
         </div>
 
-        <nav class="flex-1 px-2.5 pb-3 overflow-y-auto overflow-x-hidden">
-            @foreach ($sections as [$heading, $links])
-                @php $visible = array_filter($links, fn ($l) => $l[4]); @endphp
-                @if ($visible)
-                    @if ($heading)<div class="nav-heading">{{ $heading }}</div>@endif
-                    <div class="space-y-0.5">
-                        @foreach ($visible as [$route, $label, $icon, $pattern])
-                            <a href="{{ route($route) }}" title="{{ $label }}" class="nav-link {{ request()->routeIs(...explode('|', $pattern)) ? 'active' : '' }}">
-                                <x-icon :name="$icon" :size="18" />
-                                <span class="sb-label truncate">{{ $label }}</span>
-                            </a>
-                        @endforeach
+        {{-- Parent bisa dibuka / ditutup (diingat di browser); grup halaman yang sedang dibuka selalu terbuka. --}}
+        <nav class="flex-1 px-2.5 pb-3 overflow-y-auto overflow-x-hidden" aria-label="Menu utama"
+             x-data="navTree(@js($groups->pluck(0)->all()), @js($activeGroup))">
+            @foreach ($groups as [$key, $label, $icon, $links])
+                @php($hasActive = $key === $activeGroup)
+                <div class="nav-group {{ $loop->first ? '' : 'mt-1' }}">
+                    <button type="button" class="nav-parent {{ $hasActive ? 'has-active' : '' }}" @click="toggle('{{ $key }}')"
+                            :aria-expanded="isOpen('{{ $key }}')" aria-controls="nav-{{ $key }}" title="{{ $label }}">
+                        <x-icon :name="$icon" :size="18" />
+                        <span class="sb-label flex-1 text-left truncate">{{ $label }}</span>
+                        <x-icon name="chevron-down" :size="15" class="sb-label nav-chev" ::class="isOpen('{{ $key }}') && 'is-open'" />
+                    </button>
+                    <div id="nav-{{ $key }}" class="nav-children {{ $hasActive ? 'is-open' : '' }}" :class="isOpen('{{ $key }}') && 'is-open'">
+                        <div class="nav-children-inner">
+                            @foreach ($links as [$route, $childLabel, $childIcon, , , $active])
+                                <a href="{{ route($route) }}" title="{{ $childLabel }}" class="nav-link nav-child {{ $active ? 'active' : '' }}" @if ($active) aria-current="page" @endif>
+                                    <x-icon :name="$childIcon" :size="17" />
+                                    <span class="sb-label truncate">{{ $childLabel }}</span>
+                                </a>
+                            @endforeach
+                        </div>
                     </div>
-                @endif
+                </div>
             @endforeach
         </nav>
 

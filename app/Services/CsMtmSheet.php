@@ -7,7 +7,7 @@ use App\Models\Machine;
 /**
  * Check sheet incoming CS MTM (01/CS/MTM/I/2023, lembar "CONTOH CHECK SHEET (6)" di resources/templates/cs-mtm.xlsx)
  * untuk mesin EXSW: STEM, STEERING K0JA. Karu mengisi kolom J–U kertas: satu hasil ukur (angka desimal, kolom "1") + judge OK / NG
- * untuk setiap titik item 1–10 (wajib), dan judge item appearance 11–15 (opsional).
+ * untuk setiap titik item 1–10 (wajib; judge otomatis dari batas toleransi), dan judge item appearance 11–15 (opsional).
  *
  * Disimpan di evaluation_checks.check_sheet:
  * ['dimension' => ['1ac' => ['values' => [26.5], 'judge' => 'OK'], …], 'appearance' => ['11' => 'OK' | 'NG' | null, …]]
@@ -25,22 +25,23 @@ class CsMtmSheet
     public const MAX_VALUE = 10000;
 
     /**
-     * Item dimensi sesuai kertas. points: [label titik, baris Excel]; titik tanpa label = satu baris gabungan di kertas.
+     * Item dimensi sesuai kertas. min / max = batas toleransi (inklusif, null = tanpa batas) untuk judge otomatis.
+     * points: [label titik, baris Excel]; titik tanpa label = satu baris gabungan di kertas.
      *
-     * @var list<array{no: string, item: string, nominal: string, tolerance: string, instrument: string, points: list<array{0: string, 1: int}>}>
+     * @var list<array{no: string, item: string, nominal: string, tolerance: string, instrument: string, min: ?float, max: ?float, points: list<array{0: string, 1: int}>}>
      */
     private const DIMENSIONS = [
-        ['no' => '1', 'item' => 'OD Swaging', 'nominal' => '26,5', 'tolerance' => '± 0,5', 'instrument' => 'Caliper', 'points' => [['a-c', 8], ['b-d', 9]]],
-        ['no' => '2', 'item' => 'OD Center', 'nominal' => '32', 'tolerance' => '± 0,25', 'instrument' => 'Caliper', 'points' => [['a-c', 10], ['b-d', 11]]],
-        ['no' => '3', 'item' => 'OD Expand', 'nominal' => '34,8', 'tolerance' => '+0,5 / 0', 'instrument' => 'Caliper', 'points' => [['a-c', 12], ['b-d', 13]]],
-        ['no' => '4', 'item' => 'Panjang Expand', 'nominal' => '45', 'tolerance' => '+3 / 0', 'instrument' => 'Caliper', 'points' => [['', 14]]],
-        ['no' => '5', 'item' => 'Panjang Swaging', 'nominal' => '85', 'tolerance' => '+1 / 0', 'instrument' => 'Caliper', 'points' => [['', 16]]],
-        ['no' => '6a', 'item' => 'Panjang Total', 'nominal' => '292', 'tolerance' => '+1 / -0,5', 'instrument' => 'Caliper', 'points' => [['', 18]]],
-        ['no' => '6b', 'item' => 'Panjang Area Welding', 'nominal' => '291', 'tolerance' => 'Min', 'instrument' => 'Caliper', 'points' => [['', 20]]],
-        ['no' => '7', 'item' => 'Tebal Area Swaging', 'nominal' => '5,4', 'tolerance' => 'Min', 'instrument' => 'Micrometer', 'points' => [['a', 22], ['b', 23], ['c', 24], ['d', 25]]],
-        ['no' => '8', 'item' => 'Tebal Area Expand', 'nominal' => '4,7', 'tolerance' => 'Min', 'instrument' => 'Micrometer', 'points' => [['a', 26], ['b', 27], ['c', 28], ['d', 29]]],
-        ['no' => '9', 'item' => 'Coaxialitas Area Swaging', 'nominal' => '0,2', 'tolerance' => 'Max', 'instrument' => 'Dial', 'points' => [['', 30]]],
-        ['no' => '10', 'item' => 'Coaxialitas Area Expand', 'nominal' => '0,25', 'tolerance' => 'Max', 'instrument' => 'Dial', 'points' => [['', 32]]],
+        ['no' => '1', 'item' => 'OD Swaging', 'nominal' => '26,5', 'tolerance' => '± 0,5', 'instrument' => 'Caliper', 'min' => 26.0, 'max' => 27.0, 'points' => [['a-c', 8], ['b-d', 9]]],
+        ['no' => '2', 'item' => 'OD Center', 'nominal' => '32', 'tolerance' => '± 0,25', 'instrument' => 'Caliper', 'min' => 31.75, 'max' => 32.25, 'points' => [['a-c', 10], ['b-d', 11]]],
+        ['no' => '3', 'item' => 'OD Expand', 'nominal' => '34,8', 'tolerance' => '+0,5 / 0', 'instrument' => 'Caliper', 'min' => 34.8, 'max' => 35.3, 'points' => [['a-c', 12], ['b-d', 13]]],
+        ['no' => '4', 'item' => 'Panjang Expand', 'nominal' => '45', 'tolerance' => '+3 / 0', 'instrument' => 'Caliper', 'min' => 45.0, 'max' => 48.0, 'points' => [['', 14]]],
+        ['no' => '5', 'item' => 'Panjang Swaging', 'nominal' => '85', 'tolerance' => '+1 / 0', 'instrument' => 'Caliper', 'min' => 85.0, 'max' => 86.0, 'points' => [['', 16]]],
+        ['no' => '6a', 'item' => 'Panjang Total', 'nominal' => '292', 'tolerance' => '+1 / -0,5', 'instrument' => 'Caliper', 'min' => 291.5, 'max' => 293.0, 'points' => [['', 18]]],
+        ['no' => '6b', 'item' => 'Panjang Area Welding', 'nominal' => '291', 'tolerance' => 'Min', 'instrument' => 'Caliper', 'min' => 291.0, 'max' => null, 'points' => [['', 20]]],
+        ['no' => '7', 'item' => 'Tebal Area Swaging', 'nominal' => '5,4', 'tolerance' => 'Min', 'instrument' => 'Micrometer', 'min' => 5.4, 'max' => null, 'points' => [['a', 22], ['b', 23], ['c', 24], ['d', 25]]],
+        ['no' => '8', 'item' => 'Tebal Area Expand', 'nominal' => '4,7', 'tolerance' => 'Min', 'instrument' => 'Micrometer', 'min' => 4.7, 'max' => null, 'points' => [['a', 26], ['b', 27], ['c', 28], ['d', 29]]],
+        ['no' => '9', 'item' => 'Coaxialitas Area Swaging', 'nominal' => '0,2', 'tolerance' => 'Max', 'instrument' => 'Dial', 'min' => null, 'max' => 0.2, 'points' => [['', 30]]],
+        ['no' => '10', 'item' => 'Coaxialitas Area Expand', 'nominal' => '0,25', 'tolerance' => 'Max', 'instrument' => 'Dial', 'min' => null, 'max' => 0.25, 'points' => [['', 32]]],
     ];
 
     /** @var list<array{no: string, item: string, standard: string, row: int}> */
@@ -64,7 +65,7 @@ class CsMtmSheet
      * Titik ukur dimensi (satu baris input): kunci unik, nomor item, nama item, titik, baris Excel,
      * first = baris pertama item (untuk rowspan), span = jumlah titik item.
      *
-     * @return list<array{key: string, no: string, item: string, nominal: string, tolerance: string, instrument: string, point: string, row: int, first: bool, span: int}>
+     * @return list<array{key: string, no: string, item: string, nominal: string, tolerance: string, instrument: string, min: ?float, max: ?float, point: string, row: int, first: bool, span: int}>
      */
     public static function rows(): array
     {
@@ -74,6 +75,7 @@ class CsMtmSheet
                 $rows[] = [
                     'key' => $d['no'].str_replace('-', '', $point),
                     'no' => $d['no'], 'item' => $d['item'], 'nominal' => $d['nominal'], 'tolerance' => $d['tolerance'], 'instrument' => $d['instrument'],
+                    'min' => $d['min'], 'max' => $d['max'],
                     'point' => $point, 'row' => $row, 'first' => $i === 0, 'span' => count($d['points']),
                 ];
             }
@@ -94,6 +96,24 @@ class CsMtmSheet
         return ['type' => self::MACHINE_TYPE, 'rows' => self::rows(), 'appearance' => self::APPEARANCE, 'samples' => self::SAMPLES, 'part' => self::PART_NAME];
     }
 
+    /**
+     * Judge otomatis satu titik: OK bila semua hasil ukur di dalam batas toleransi (inklusif), selain itu NG.
+     *
+     * @param  array{min: ?float, max: ?float}  $row
+     * @param  list<float>  $values
+     */
+    public static function judge(array $row, array $values): string
+    {
+        foreach ($values as $v) {
+            $v = round((float) $v, 2);
+            if (($row['min'] !== null && $v < $row['min']) || ($row['max'] !== null && $v > $row['max'])) {
+                return 'NG';
+            }
+        }
+
+        return 'OK';
+    }
+
     /** Label titik untuk pesan / tampilan, mis. "1 OD Swaging a-c". */
     public static function rowLabel(array $row): string
     {
@@ -108,7 +128,7 @@ class CsMtmSheet
 
     /**
      * Periksa isian check sheet; kunci error relatif ke $prefix (mis. "checks.0.check_sheet").
-     * Item 1–10: hasil ukur wajib angka desimal ≥ 0 (maks. 2 angka di belakang koma) dan judge wajib OK / NG.
+     * Item 1–10: hasil ukur wajib angka desimal ≥ 0 (maks. 2 angka di belakang koma); judge dihitung otomatis.
      * Appearance 11–15: judge opsional, bila diisi harus OK / NG.
      *
      * @return array<string, string>
@@ -134,9 +154,6 @@ class CsMtmSheet
                     $errors[$key] = self::sampleLabel($row, $n).' maksimal '.self::MAX_VALUE.'.';
                 }
             }
-            if (! in_array($entry['judge'] ?? null, self::JUDGES, true)) {
-                $errors["$prefix.dimension.{$row['key']}.judge"] = 'Judge '.self::rowLabel($row).' wajib dipilih OK / NG.';
-            }
         }
         foreach (self::APPEARANCE as $a) {
             $judge = $sheet['appearance'][$a['no']] ?? null;
@@ -149,7 +166,8 @@ class CsMtmSheet
     }
 
     /**
-     * Bentuk bersih untuk disimpan (hanya kunci yang dikenal, angka sebagai float). Panggil setelah errors() kosong.
+     * Bentuk bersih untuk disimpan (hanya kunci yang dikenal, angka sebagai float, judge dihitung dari batas toleransi,
+     * isian judge dari form diabaikan). Panggil setelah errors() kosong.
      *
      * @return array{dimension: array<string, array{values: list<float>, judge: string}>, appearance: array<string, ?string>}
      */
@@ -158,10 +176,8 @@ class CsMtmSheet
         $out = ['dimension' => [], 'appearance' => []];
         foreach (self::rows() as $row) {
             $entry = $sheet['dimension'][$row['key']];
-            $out['dimension'][$row['key']] = [
-                'values' => array_map(fn ($v) => (float) str_replace(',', '.', (string) $v), array_slice(array_values($entry['values']), 0, self::SAMPLES)),
-                'judge' => $entry['judge'],
-            ];
+            $values = array_map(fn ($v) => (float) str_replace(',', '.', (string) $v), array_slice(array_values($entry['values']), 0, self::SAMPLES));
+            $out['dimension'][$row['key']] = ['values' => $values, 'judge' => self::judge($row, $values)];
         }
         foreach (self::APPEARANCE as $a) {
             $judge = $sheet['appearance'][$a['no']] ?? null;

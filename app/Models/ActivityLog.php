@@ -25,6 +25,10 @@ class ActivityLog extends Model
         'production_data' => 'Data Produksi (import)',
         'sap_data' => 'Data SAP (import)',
         'production_schedule' => 'Schedule produksi',
+        'machine' => 'Master mesin',
+        'material' => 'Master material',
+        'customer' => 'Master customer',
+        'form_option' => 'Master pilihan form',
     ];
 
     /**
@@ -113,6 +117,10 @@ class ActivityLog extends Model
             'repair_report' => $this->subject_id ? route('forms.repair.show', $this->subject_id) : null,
             'packing_verification' => $this->subject_id ? route('forms.packing-verification.show', $this->subject_id) : null,
             'employee' => $this->subject_id ? route('employees.edit', $this->subject_id) : null,
+            'machine' => route('master.machines.index', ['status' => 'semua', 'q' => str_replace('Mesin ', '', (string) $this->subject_label)]),
+            'material' => route('master.materials.index', ['q' => str_replace('Material ', '', (string) $this->subject_label)]),
+            'customer' => route('master.customers.index', ['status' => 'semua', 'q' => str_replace('Customer ', '', (string) $this->subject_label)]),
+            'form_option' => route('master.options.index', ['group' => FormOption::where('id', $this->subject_id)->value('group')]),
             'production_schedule' => route('schedules.index', $this->subject_key ? ['from' => $this->subject_key] : []),
             'production_data' => $this->subject_key ? route('reports.index', [
                 'from' => strtok($this->subject_key, '|'), 'to' => strtok($this->subject_key, '|'),
