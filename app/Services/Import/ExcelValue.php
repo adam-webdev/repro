@@ -4,10 +4,28 @@ namespace App\Services\Import;
 
 use DateTimeImmutable;
 use DateTimeInterface;
+use OpenSpout\Common\Entity\Cell;
+use OpenSpout\Common\Entity\Cell\FormulaCell;
+use OpenSpout\Common\Entity\Row;
 
 /** Helper konversi nilai sel Excel. */
 class ExcelValue
 {
+    /**
+     * Nilai sel satu baris. Sel berisi rumus diambil hasil terakhir yang tersimpan di file (bukan teks rumusnya),
+     * jadi file .xlsm yang tanggal/qty-nya berupa rumus tetap terbaca. Rumus tidak dihitung ulang di server
+     * karena sering merujuk ke file lain.
+     *
+     * @return array<int, mixed>
+     */
+    public static function rowValues(Row $row): array
+    {
+        return array_map(
+            fn (Cell $cell): mixed => $cell instanceof FormulaCell ? $cell->getComputedValue() : $cell->getValue(),
+            $row->cells,
+        );
+    }
+
     public static function header(mixed $v): string
     {
         $s = strtolower(trim((string) $v));

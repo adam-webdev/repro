@@ -8,26 +8,28 @@ use App\Models\User;
 use App\Services\DashboardService;
 use App\Services\KpiReproService;
 use App\Services\MonitoringDailyService;
+use App\Services\PerformanceService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class DashboardController extends Controller
 {
-    /** Halaman dashboard: production | quality | downtime (menu Dashboard punya 3 child). */
-    public const PAGES = ['production' => 'Production', 'quality' => 'Quality', 'downtime' => 'Downtime'];
+    /** Halaman dashboard berdata: production | downtime (menu Dashboard juga punya child Quality Issue). */
+    public const PAGES = ['production' => 'Production', 'downtime' => 'Downtime'];
 
-    /** Dashboard › Production: hasil, yield, shift, area, performa mesin, customer, KPI Repro. */
+    /** Dashboard › Production: hasil, cutting time, kualitas (NC, reject, yield), shift, area, mesin, customer, KPI Repro. */
     public function index(Request $request, DashboardService $service)
     {
         return $this->page($request, $service, 'production');
     }
 
-    /** Dashboard › Quality: NC, reject, yield. */
-    public function quality(Request $request, DashboardService $service)
+    /** Dashboard › Quality Issue (dulu QIR): halaman disiapkan, datanya belum ada; grafik kualitas sementara di Production. */
+    public function qir()
     {
-        return $this->page($request, $service, 'quality');
+        return view('dashboard.qir');
     }
 
     /** Dashboard › Downtime: Set Up & Downtime untuk evaluasi (jam, frekuensi, penyebab, mesin). */
@@ -41,6 +43,7 @@ class DashboardController extends Controller
         return view('dashboard', $this->filterOptions() + [
             'page' => $page,
             'pageTitle' => self::PAGES[$page],
+            'perfProcesses' => collect(PerformanceService::processes())->map(fn ($p) => $p[0])->all(),
             'filters' => $service->filters($request->all()),
             'range' => DB::table('daily_machine_summaries')->selectRaw('MIN(production_date) min, MAX(production_date) max')->first(),
             'lastImport' => DB::table('import_batches')->where('status', 'done')->max('committed_at'),
@@ -66,6 +69,41 @@ class DashboardController extends Controller
         ));
     }
 
+    /** Planned vs Unplanned DT: filter utama + pilihan jenis mesin milik grafik (Haven, Laser, ...). */
+    public function downtimeType(Request $request, DashboardService $service): JsonResponse
+    {
+        $request->validate(['type_process' => ['nullable', Rule::in(array_keys(PerformanceService::processes()))]]);
+        $f = $service->filters($request->all());
+        if ($request->filled('type_process')) {
+            $f['processes'] = [];
+            $f['machine_types'] = PerformanceService::processes()[$request->input('type_process')][1];
+        }
+
+        return response()->json($service->downtimeTypeData($f));
+    }
+
+    /** Total jam downtime tertinggi satu jenis mesin per bulan (maks. 12 bulan); default 5 bulan terakhir yang ada datanya. */
+    public function downtimeTop(Request $request, DashboardService $service): JsonResponse
+    {
+        $data = $request->validate([
+            'process' => ['required', Rule::in(array_keys(PerformanceService::processes()))],
+            'from' => ['nullable', 'date_format:Y-m'],
+            'to' => ['nullable', 'date_format:Y-m'],
+        ]);
+        $to = Carbon::parse(($data['to'] ?? substr((string) (DB::table('daily_downtime_summaries')->max('production_date') ?? now()->toDateString()), 0, 7)).'-01');
+        $from = isset($data['from']) ? Carbon::parse($data['from'].'-01') : $to->copy()->subMonths(4);
+        if ($from->gt($to)) {
+            [$from, $to] = [$to, $from];
+        }
+        if ($from->diffInMonths($to) > 11) {
+            $from = $to->copy()->subMonths(11);
+        }
+        [$label, $types] = PerformanceService::processes()[$data['process']];
+
+        return response()->json(['label' => $label, 'from' => $from->format('Y-m'), 'to' => $to->format('Y-m')]
+            + $service->downtimeTop($types, $from->format('Y-m'), $to->format('Y-m')));
+    }
+
     /** Tren hasil produksi / yield dengan filter area & mesin milik grafik itu sendiri. */
     public function trend(Request $request, DashboardService $service): JsonResponse
     {
@@ -78,15 +116,22 @@ class DashboardController extends Controller
         $data = $request->validate([
             'type' => ['required', Rule::in(['dept', 'individu'])],
             'month' => ['required', 'date_format:Y-m'],
+            'range' => ['nullable', 'integer', Rule::in(KpiReproService::RANGES)],
             'area_id' => ['nullable', 'integer', 'exists:areas,id'],
-            'user_id' => ['required_if:type,individu', 'nullable', 'integer', Rule::exists('users', 'id')->where('role', 'karu')],
-        ], ['user_id.required_if' => 'Pilih nama karu.']);
+            'user_ids' => ['required_if:type,individu', 'nullable', 'array', 'max:'.KpiReproService::MAX_KARUS],
+            'user_ids.*' => ['integer', 'distinct', Rule::exists('users', 'id')->where('role', 'karu')],
+        ], [
+            'user_ids.required_if' => 'Pilih nama karu.',
+            'user_ids.max' => 'Maksimal '.KpiReproService::MAX_KARUS.' karu dibandingkan sekaligus.',
+            'user_ids.*.exists' => 'Karu yang dipilih tidak ditemukan.',
+        ]);
 
         return response()->json($service->data([
             'type' => $data['type'],
             'month' => $data['month'],
+            'range' => isset($data['range']) ? (int) $data['range'] : 6,
             'area_id' => isset($data['area_id']) ? (int) $data['area_id'] : null,
-            'user_id' => isset($data['user_id']) ? (int) $data['user_id'] : null,
+            'user_ids' => array_map('intval', $data['user_ids'] ?? []),
         ]));
     }
 

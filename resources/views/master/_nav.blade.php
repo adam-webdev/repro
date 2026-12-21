@@ -1,10 +1,12 @@
-{{-- Navigasi antar halaman Data master + aturan umum (tidak ada hapus). $active = machines | materials | customers | options --}}
+{{-- Navigasi antar halaman Data master + aturan umum (tidak ada hapus). $active = machines | materials | customers | operators | downtimes | options --}}
 <div class="card overflow-hidden">
     <div class="flex overflow-x-auto master-tabs" role="tablist" aria-label="Data master">
         @foreach ([
             'machines' => ['Mesin', 'settings-2'],
             'materials' => ['Material', 'package'],
             'customers' => ['Customer', 'building-2'],
+            'operators' => ['Operator', 'user-round'],
+            'downtimes' => ['Downtime', 'timer'],
             'options' => ['Pilihan Form Karu', 'list-checks'],
         ] as $key => [$label, $icon])
             <a href="{{ route("master.$key.index") }}" role="tab" aria-selected="{{ $active === $key ? 'true' : 'false' }}"

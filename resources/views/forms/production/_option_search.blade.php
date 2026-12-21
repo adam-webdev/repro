@@ -14,7 +14,9 @@
         </div>
         <div class="combo-list" role="listbox">
             <template x-for="o in searchOptions(it, p.kind, q)" :key="o.id">
-                <button type="button" class="combo-item" :class="String(o.id) === String(p.option_id) && 'on'" @click="p.option_id = o.id; open = false" x-text="o.label"></button>
+                <button type="button" class="combo-item" :class="String(o.id) === String(p.option_id) && 'on'" @click="p.option_id = o.id; open = false">
+                    <span x-text="o.label"></span><span class="text-[11.5px] ml-1.5" style="color:var(--muted)" x-show="p.kind === 'dt' && o.dt_type" x-text="dtTypeLabel(o.dt_type)"></span>
+                </button>
             </template>
             <div class="px-3 py-2 text-[13px]" style="color:var(--muted)" x-show="!searchOptions(it, p.kind, q).length">Tidak ditemukan. Pilih "Lainnya" lalu ketik manual.</div>
             <button type="button" class="combo-item" x-show="p.kind !== 'bongkar'" :class="p.option_id === 'other' && 'on'" @click="p.option_id = 'other'; open = false">Lainnya (isi manual)</button>

@@ -85,7 +85,7 @@ class DashboardService
 
     public function data(array $f): array
     {
-        $key = 'dash4:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
+        $key = 'dash5:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
 
         return Cache::remember($key, now()->addMinutes(30), fn () => $this->build($f));
     }
@@ -103,6 +103,7 @@ class DashboardService
             'downtime_trend' => $this->downtimeTrend($f),
             'downtime_pareto' => $this->downtimePareto($f),
             'downtime_category' => $this->downtimeCategory($f),
+            'downtime_type' => $this->downtimeType($f),
             'downtime_evaluation' => $this->downtimeEvaluation($f),
             'defect_pareto' => $this->defectPareto($f),
             'nc_causes' => $this->ncCauses($f),
@@ -126,6 +127,7 @@ class DashboardService
             ->when($f['building'], fn ($q) => $q->where("$alias.building", $f['building']))
             ->when($f['machine_ids'], fn ($q) => $q->whereIn("$alias.machine_id", $f['machine_ids']))
             ->when($f['processes'] ?? [], fn ($q, $names) => $q->whereIn("$alias.machine_id", fn ($m) => $m->select('id')->from('machines')->whereIn('type', self::processTypes($names))))
+            ->when($f['machine_types'] ?? [], fn ($q, $types) => $q->whereIn("$alias.machine_id", fn ($m) => $m->select('id')->from('machines')->whereIn('type', $types)))
             ->when($table === 'production_reports', fn ($q) => $q->whereNull("$alias.deleted_at"));
     }
 
@@ -271,7 +273,7 @@ class DashboardService
      * Evaluasi downtime (halaman Dashboard › Downtime): semua kolom DT, Set Up & Downtime, beserta jam, jumlah kejadian,
      * rata-rata menit per kejadian, share terhadap total kelompoknya dan 3 mesin penyumbang terbesar.
      *
-     * @return list<array{name: string, category: string, category_key: string, hours: float, occurrences: int, avg_minutes: ?float, share: float, machines: list<array{code: string, hours: float, occurrences: int}>}>
+     * @return list<array{name: string, category: string, category_key: string, dt_type: string, hours: float, occurrences: int, avg_minutes: ?float, share: float, machines: list<array{code: string, hours: float, occurrences: int}>}>
      */
     private function downtimeEvaluation(array $f): array
     {
@@ -280,8 +282,8 @@ class DashboardService
             ->join('downtime_categories as c', 'c.id', '=', 's.downtime_category_id')
             ->join('machines as m', 'm.id', '=', 's.machine_id')
             ->where('s.minutes', '>', 0)
-            ->selectRaw('r.name, c.name cat, c.key cat_key, m.code, SUM(s.minutes) mins, SUM(s.occurrences) n')
-            ->groupBy('r.name', 'c.name', 'c.key', 'm.code')->get();
+            ->selectRaw('r.name, r.dt_type, c.name cat, c.key cat_key, m.code, SUM(s.minutes) mins, SUM(s.occurrences) n')
+            ->groupBy('r.name', 'r.dt_type', 'c.name', 'c.key', 'm.code')->get();
         $totals = $rows->groupBy('cat_key')->map(fn ($g) => max(1, $g->sum('mins')));
 
         return $rows->groupBy(fn ($r) => $r->cat_key.'|'.$r->name)->map(function ($g) use ($totals) {
@@ -290,7 +292,7 @@ class DashboardService
             $count = (int) $g->sum('n');
 
             return [
-                'name' => $first->name, 'category' => $first->cat, 'category_key' => $first->cat_key,
+                'name' => $first->name, 'category' => $first->cat, 'category_key' => $first->cat_key, 'dt_type' => $first->dt_type,
                 'hours' => round($minutes / 60, 1), 'occurrences' => $count,
                 'avg_minutes' => $count ? round($minutes / $count, 1) : null,
                 'share' => round($minutes / $totals[$first->cat_key] * 100, 1),
@@ -317,6 +319,100 @@ class DashboardService
         $cutting = (float) $this->base('daily_machine_summaries', $f)->sum('s.cutting_minutes');
 
         return $rows->push(['key' => 'cutting', 'name' => 'Cutting time', 'hours' => round($cutting / 60, 1)])->all();
+    }
+
+    /**
+     * Grafik Planned vs Unplanned DT dengan pilihan jenis mesin milik grafik itu sendiri ($f['machine_types']).
+     *
+     * @return array{downtime_type: array<string, mixed>}
+     */
+    public function downtimeTypeData(array $f): array
+    {
+        $key = 'dash-dttype:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode($f));
+
+        return Cache::remember($key, now()->addMinutes(30), fn () => ['downtime_type' => $this->downtimeType($f)]);
+    }
+
+    /**
+     * Total jam downtime tertinggi (Planned & Unplanned, tanpa Set Up) satu jenis mesin per bulan, seperti grafik
+     * "TOTAL JAM DOWNTIME TERTINGGI HAVEN JUL S.D NOV" di Excel: 10 kolom DT dengan total jam terbesar dalam rentang bulan.
+     *
+     * @param  list<string>  $types  jenis mesin (machines.type)
+     * @param  string  $from  bulan awal Y-m
+     * @param  string  $to  bulan akhir Y-m
+     * @return array{months: list<string>, reasons: list<array{name: string, dt_type: string, hours: float, data: list<float>}>}
+     */
+    public function downtimeTop(array $types, string $from, string $to, int $limit = 10): array
+    {
+        $key = 'dash-dttop:v'.Cache::get('dashboard_version', 1).':'.md5(json_encode([$types, $from, $to, $limit]));
+
+        return Cache::remember($key, now()->addMinutes(30), function () use ($types, $from, $to, $limit) {
+            $month = DB::connection()->getDriverName() === 'sqlite' ? "strftime('%Y-%m', s.production_date)" : "DATE_FORMAT(s.production_date, '%Y-%m')";
+            $rows = DB::table('daily_downtime_summaries as s')
+                ->join('machines as m', 'm.id', '=', 's.machine_id')
+                ->join('downtime_reasons as r', 'r.id', '=', 's.downtime_reason_id')
+                ->whereIn('m.type', $types)
+                ->where('r.dt_type', '!=', 'setup')
+                ->whereBetween('s.production_date', [$from.'-01', Carbon::parse($to.'-01')->endOfMonth()->toDateString()])
+                ->selectRaw("$month AS ym, r.id, r.name, r.dt_type, SUM(s.minutes) m")
+                ->groupByRaw("$month, r.id, r.name, r.dt_type")->get();
+
+            $months = [];
+            for ($d = Carbon::parse($from.'-01'); $d->format('Y-m') <= $to; $d->addMonth()) {
+                $months[] = $d->format('Y-m');
+            }
+
+            return [
+                'months' => $months,
+                'reasons' => $rows->groupBy('id')
+                    ->map(function ($g) use ($months) {
+                        $byMonth = $g->pluck('m', 'ym');
+
+                        return [
+                            'name' => $g->first()->name,
+                            'dt_type' => $g->first()->dt_type,
+                            'hours' => round($g->sum('m') / 60, 1),
+                            'data' => array_map(fn ($ym) => round(($byMonth[$ym] ?? 0) / 60, 1), $months),
+                        ];
+                    })
+                    ->filter(fn ($r) => $r['hours'] > 0)->sortByDesc('hours')->take($limit)->values()->all(),
+            ];
+        });
+    }
+
+    /**
+     * Set Up, Planned DT & Unplanned DT per periode (tipe dari kolom downtime_reasons.dt_type) beserta totalnya,
+     * dan persennya terhadap jam kerja.
+     *
+     * @return array{periods: list<string>, series: list<array{key: string, name: string, data: list<float>, hours: float, pct: ?float}>, working_hours: float}
+     */
+    private function downtimeType(array $f): array
+    {
+        $p = $this->periodExpr($f['period']);
+        $rows = $this->base('daily_downtime_summaries', $f)
+            ->join('downtime_reasons as r', 'r.id', '=', 's.downtime_reason_id')
+            ->selectRaw("$p AS period, r.dt_type, SUM(s.minutes) m")
+            ->groupByRaw("$p, r.dt_type")->get()
+            ->map(fn ($r) => (object) ['period' => substr((string) $r->period, 0, 10), 'type' => $r->dt_type, 'm' => (float) $r->m]);
+        $periods = $rows->pluck('period')->unique()->sort()->values();
+        $working = (float) $this->base('daily_machine_summaries', $f)->sum('s.working_minutes');
+        $byKey = $rows->groupBy('type');
+
+        return [
+            'periods' => $periods->all(),
+            'series' => collect(config('production.dt_types'))->map(function ($name, $key) use ($byKey, $periods, $working) {
+                $minutes = $byKey->get($key, collect())->pluck('m', 'period');
+
+                return [
+                    'key' => $key,
+                    'name' => $name,
+                    'data' => $periods->map(fn ($p) => round(($minutes[$p] ?? 0) / 60, 1))->all(),
+                    'hours' => round($minutes->sum() / 60, 1),
+                    'pct' => self::pct($minutes->sum(), $working),
+                ];
+            })->values()->all(),
+            'working_hours' => round($working / 60, 1),
+        ];
     }
 
     /**

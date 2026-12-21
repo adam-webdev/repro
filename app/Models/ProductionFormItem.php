@@ -10,6 +10,12 @@ class ProductionFormItem extends Model
 
     protected $guarded = [];
 
+    /** pro_manual: true = PRO diketik karu (tidak ada di Jadwal Produksi saat disimpan), null = sebelum ada jadwal. */
+    protected function casts(): array
+    {
+        return ['pro_manual' => 'boolean'];
+    }
+
     public function form()
     {
         return $this->belongsTo(ProductionForm::class, 'production_form_id');

@@ -67,6 +67,28 @@ class FormOption extends Model
     /** Kelompok yang menit-nya dihitung (Set Up / Downtime) dan terhubung ke kolom DT Excel. */
     public const TIME_GROUPS = ['setup', 'bongkar', 'dt'];
 
+    /** Kategori pilihan Downtime (kolom dt_type). */
+    public const DT_TYPES = ['planned' => 'Planned DT', 'unplanned' => 'Unplanned DT'];
+
+    /**
+     * Jenis mesin pilihan Downtime: null = "Mesin lainnya" saja. Mesin Laser & EXS (Swaging) hanya memakai daftarnya sendiri.
+     * Set Up & Bongkar berlaku untuk semua mesin (jenis mesin tidak dipakai).
+     */
+    public function fitsMachineType(?string $machineType): bool
+    {
+        return $this->group !== 'dt' || ($this->machine_type ?? 'umum') === ($machineType ?: 'umum');
+    }
+
+    /** Label kategori: Set Up / Bongkar / Planned DT / Unplanned DT / "Kategori belum ditentukan". */
+    public function categoryLabel(): string
+    {
+        return match ($this->group) {
+            'setup' => 'Set Up',
+            'bongkar' => 'Bongkar',
+            default => self::DT_TYPES[$this->dt_type] ?? 'Kategori belum ditentukan',
+        };
+    }
+
     /**
      * Label yang dipakai logika aplikasi (ukuran jig, tanpa jig, foto visual pipa, isian "Lain-lain"):
      * labelnya tidak boleh diubah dan pilihannya tidak boleh dinonaktifkan.

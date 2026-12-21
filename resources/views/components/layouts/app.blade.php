@@ -26,8 +26,9 @@
     $groups = [
         ['dashboard', 'Dashboard', 'layout-dashboard', [
             ['dashboard', 'Production', 'factory', 'dashboard', true],
-            ['dashboard.quality', 'Quality', 'shield-check', 'dashboard.quality', true],
             ['dashboard.downtime', 'Downtime', 'timer', 'dashboard.downtime', true],
+            ['performance.index', 'Performance Mesin', 'gauge', 'performance.*', true],
+            ['dashboard.qir', 'Quality Issue', 'shield-check', 'dashboard.qir', true],
         ]],
         ['planning', 'Planning', 'calendar-days', [
             ['schedules.index', 'Jadwal Produksi', 'calendar-days', 'schedules.*', $u->hasRole('karu', 'produksi')],
@@ -45,6 +46,8 @@
             ['master.machines.index', 'Mesin', 'settings-2', 'master.machines.*', $u->isMaster()],
             ['master.materials.index', 'Material', 'package', 'master.materials.*', $u->isMaster()],
             ['master.customers.index', 'Customer', 'building-2', 'master.customers.*', $u->isMaster()],
+            ['master.operators.index', 'Operator', 'user-round', 'master.operators.*', $u->isMaster()],
+            ['master.downtimes.index', 'Downtime', 'timer', 'master.downtimes.*', $u->isMaster()],
             ['master.options.index', 'Pilihan Form Karu', 'list-checks', 'master.options.*', $u->isMaster()],
         ]],
         ['admin', 'Admin', 'users', [

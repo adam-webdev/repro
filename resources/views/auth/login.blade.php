@@ -28,9 +28,9 @@
         <img src="{{ asset('brand/spindo-logo-dark.png') }}" alt="SPINDO" class="lg:hidden absolute left-5 top-5 sm:left-8 sm:top-7 h-9 sm:h-11 w-auto" draggable="false">
 
         <div class="absolute inset-x-5 bottom-9 sm:inset-x-8 sm:bottom-12 lg:inset-x-12 lg:bottom-12 text-white">
-            <div class="login-eyebrow">Departemen Repro</div>
+            <div class="login-eyebrow">Reprocessing Department</div>
             <div class="mt-3 text-[22px] sm:text-[28px] lg:text-[36px] font-semibold leading-[1.15] tracking-tight max-w-[540px]">
-                Monitoring hasil produksi, kualitas, dan downtime dalam satu tempat.
+                Overview of Process and Productivity
             </div>
             <ul class="mt-6 hidden lg:flex flex-wrap gap-2.5">
                 <li class="login-chip"><x-icon name="factory" :size="16" /> Produksi</li>

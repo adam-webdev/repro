@@ -15,15 +15,22 @@ use Illuminate\Validation\Validator;
 use Illuminate\View\View;
 
 /**
- * Data master › Pilihan form karu (hanya Admin Master): Set Up, Bongkar, Downtime, JIG, Visual, Kepatuhan, Packing & Repair.
+ * Data master › Downtime (Set Up, Bongkar & Downtime Form Rekapan, per jenis mesin & kategori Planned / Unplanned DT)
+ * dan Data master › Pilihan form karu (JIG, Visual, Kepatuhan, Packing & Repair). Hanya Admin Master.
  * Tambah, ubah label / urutan / jenis mesin / kolom DT Excel, aktif / nonaktif. Tidak ada hapus.
  * Pilihan sistem (FormOption::systemLabels) dipakai logika form: labelnya dikunci dan tidak bisa dinonaktifkan.
  */
 class MasterOptionController extends Controller
 {
-    public function index(Request $request): View
+    /** Kelompok ceklis yang tampil di halaman Pilihan form karu (Set Up / Bongkar / Downtime pindah ke halaman Downtime). */
+    private const CHECK_GROUPS_DEFAULT = 'jig';
+
+    public function index(Request $request): View|RedirectResponse
     {
-        $group = array_key_exists($request->input('group'), FormOption::GROUPS) ? $request->input('group') : 'dt';
+        if (in_array($request->input('group'), FormOption::TIME_GROUPS, true)) {
+            return redirect()->route('master.downtimes.index', $request->only('group', 'q', 'status'));
+        }
+        $group = array_key_exists($request->input('group'), FormOption::GROUPS) ? $request->input('group') : self::CHECK_GROUPS_DEFAULT;
         $status = $request->input('status', 'semua');
         $options = FormOption::query()->with('downtimeReason')->where('group', $group)
             ->when($request->filled('q'), fn ($q) => $q->where('label', 'like', '%'.trim($request->input('q')).'%'))
@@ -42,6 +49,41 @@ class MasterOptionController extends Controller
         ]);
     }
 
+    /**
+     * Data master › Downtime: pilihan Set Up, Bongkar & Downtime di Form Rekapan. Downtime punya daftar sendiri untuk Mesin Laser
+     * & Mesin EXS (Swaging); pilihan tanpa jenis mesin hanya untuk mesin lainnya. Set Up & Bongkar berlaku untuk semua mesin.
+     */
+    public function downtimes(Request $request): View
+    {
+        $group = in_array($request->input('group'), FormOption::TIME_GROUPS, true) ? $request->input('group') : 'dt';
+        $status = $request->input('status', 'semua');
+        $machineTypes = collect(config('production.machine_types'))->map(fn ($d) => $d['label']);
+        $machine = $group === 'dt' && $machineTypes->has($request->input('mesin')) ? $request->input('mesin') : null;
+        $category = $group === 'dt' && in_array($request->input('kategori'), [...array_keys(FormOption::DT_TYPES), 'kosong'], true) ? $request->input('kategori') : null;
+        $options = FormOption::query()->with('downtimeReason')->where('group', $group)
+            ->when($machine, fn ($q) => $machine === 'umum' ? $q->whereNull('machine_type') : $q->where('machine_type', $machine))
+            ->when($category, fn ($q) => $category === 'kosong' ? $q->whereNull('dt_type') : $q->where('dt_type', $category))
+            ->when($request->filled('q'), fn ($q) => $q->where('label', 'like', '%'.trim($request->input('q')).'%'))
+            ->when($status !== 'semua', fn ($q) => $q->where('is_active', $status === 'aktif'))
+            ->orderByRaw('machine_type IS NOT NULL')->orderBy('machine_type')->orderBy('sort')->orderBy('label')->get();
+
+        return view('master.downtimes', [
+            'group' => $group,
+            'status' => $status,
+            'machine' => $machine,
+            'category' => $category,
+            'options' => $options,
+            'usage' => $this->usage($options->pluck('id')),
+            'groupCounts' => FormOption::query()->whereIn('group', FormOption::TIME_GROUPS)->selectRaw('`group`, COUNT(*) c')->groupBy('group')->pluck('c', 'group'),
+            'machineCounts' => FormOption::query()->where('group', 'dt')->where('is_active', true)
+                ->selectRaw("COALESCE(machine_type, 'umum') t, COUNT(*) c")->groupBy('t')->pluck('c', 't'),
+            'uncategorized' => FormOption::query()->where('group', 'dt')->whereNull('dt_type')->count(),
+            'reasons' => DowntimeReason::with('category')->orderBy('sort')->get()
+                ->map(fn ($r) => ['id' => $r->id, 'name' => $r->name, 'category' => $r->category?->key])->values(),
+            'machineTypes' => $machineTypes,
+        ]);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $group = (string) $request->input('group');
@@ -49,9 +91,12 @@ class MasterOptionController extends Controller
         $option = FormOption::create([
             'group' => $group,
             'label' => $data['label'],
-            'machine_type' => $data['machine_type'] ?? null,
+            'machine_type' => $group === 'dt' ? ($data['machine_type'] ?? null) : null,
+            'dt_type' => $group === 'dt' ? $data['dt_type'] : null,
             'downtime_reason_id' => $data['downtime_reason_id'] ?? null,
-            'sort' => $data['sort'] ?? ((int) FormOption::where('group', $group)->max('sort') + 1),
+            // urutan otomatis: paling bawah di daftarnya (Downtime per jenis mesin)
+            'sort' => $data['sort'] ?? ((int) FormOption::where('group', $group)
+                ->when($group === 'dt', fn ($q) => $q->where('machine_type', $data['machine_type'] ?? null))->max('sort') + 1),
             'is_active' => true,
         ]);
         MasterDataLog::created('form_option', $option->id, $this->subject($option), $this->logValues($option));
@@ -66,7 +111,8 @@ class MasterOptionController extends Controller
         $before = $this->logValues($option);
         $option->update([
             'label' => $option->isSystem() ? $option->label : $data['label'],
-            'machine_type' => $data['machine_type'] ?? null,
+            'machine_type' => $option->group === 'dt' ? ($data['machine_type'] ?? null) : null,
+            'dt_type' => $option->group === 'dt' ? $data['dt_type'] : null,
             'downtime_reason_id' => $data['downtime_reason_id'] ?? null,
             'sort' => $data['sort'] ?? $option->sort,
         ]);
@@ -91,7 +137,7 @@ class MasterOptionController extends Controller
             : ' dinonaktifkan: tidak muncul di form baru, form lama tetap menampilkannya.'));
     }
 
-    /** @return array{label: string, machine_type: ?string, downtime_reason_id: ?int, sort: ?int} */
+    /** @return array{label: string, machine_type: ?string, dt_type?: ?string, downtime_reason_id: ?int, sort: ?int} */
     private function validated(Request $request, string $group, ?FormOption $option): array
     {
         $request->merge(['label' => trim(preg_replace('/\s+/', ' ', (string) $request->input('label')))]);
@@ -100,7 +146,8 @@ class MasterOptionController extends Controller
         $validator = validator($request->all() + ['group' => $group], [
             'group' => ['required', Rule::in(array_keys(FormOption::GROUPS))],
             'label' => ['required', 'string', 'max:120'],
-            'machine_type' => ['nullable', Rule::in($isTime ? array_keys(config('production.machine_types')) : [])],
+            'machine_type' => ['nullable', Rule::in($group === 'dt' ? array_keys(config('production.machine_types')) : [])],
+            'dt_type' => [Rule::requiredIf($group === 'dt'), 'nullable', Rule::in(array_keys(FormOption::DT_TYPES)), Rule::prohibitedIf($group !== 'dt')],
             'downtime_reason_id' => ['nullable', 'integer', Rule::exists('downtime_reasons', 'id'), Rule::prohibitedIf(! $isTime)],
             'sort' => ['nullable', 'integer', 'min:0', 'max:9999'],
         ], [
@@ -108,6 +155,9 @@ class MasterOptionController extends Controller
             'label.required' => 'Label pilihan wajib diisi.',
             'label.max' => 'Label maksimal 120 karakter.',
             'machine_type.in' => 'Jenis mesin tidak dikenal.',
+            'dt_type.required' => 'Pilih kategori: Planned DT atau Unplanned DT.',
+            'dt_type.in' => 'Kategori tidak dikenal.',
+            'dt_type.prohibited' => 'Kategori hanya untuk pilihan Downtime.',
             'downtime_reason_id.exists' => 'Kolom DT tidak ditemukan.',
             'downtime_reason_id.prohibited' => 'Kolom DT hanya untuk Set Up, Bongkar & Downtime.',
             'sort.integer' => 'Urutan harus angka bulat.',
@@ -119,7 +169,7 @@ class MasterOptionController extends Controller
                 return;
             }
             $duplicate = FormOption::where('group', $group)
-                ->where('machine_type', $request->input('machine_type') ?: null)
+                ->where('machine_type', $group === 'dt' ? ($request->input('machine_type') ?: null) : null)
                 ->whereRaw('LOWER(label) = ?', [mb_strtolower($request->input('label'))])
                 ->when($option, fn ($q) => $q->whereKeyNot($option->id))->exists();
             if ($duplicate) {
@@ -162,6 +212,16 @@ class MasterOptionController extends Controller
         return $out;
     }
 
+    /** Jenis mesin pilihan: Downtime tanpa jenis = Mesin lainnya; Set Up & Bongkar = Semua mesin; ceklis = null. */
+    public static function machineLabel(FormOption $option): ?string
+    {
+        return match (true) {
+            $option->group === 'dt' => config('production.machine_types.'.($option->machine_type ?? 'umum').'.label'),
+            in_array($option->group, FormOption::TIME_GROUPS, true) => 'Semua mesin',
+            default => null,
+        };
+    }
+
     private function subject(FormOption $option): string
     {
         return (FormOption::GROUPS[$option->group] ?? $option->group).': '.$option->label;
@@ -173,7 +233,8 @@ class MasterOptionController extends Controller
         return [
             'Kelompok' => FormOption::GROUPS[$option->group] ?? $option->group,
             'Label' => $option->label,
-            'Jenis mesin' => $option->machine_type ? config("production.machine_types.{$option->machine_type}.label") : (in_array($option->group, FormOption::TIME_GROUPS, true) ? 'Semua mesin' : null),
+            'Jenis mesin' => self::machineLabel($option),
+            'Kategori' => $option->group === 'dt' ? $option->categoryLabel() : null,
             'Kolom DT Excel' => $option->downtimeReason?->name,
             'Urutan' => (string) $option->sort,
             'Status' => $option->is_active ? 'Aktif' : 'Nonaktif',

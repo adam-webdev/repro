@@ -262,6 +262,27 @@ class AccessAndFormsTest extends TestCase
         $this->assertSame('Supervisor', User::ROLES['produksi']);
     }
 
+    public function test_area_page_counts_the_planning_qty_of_a_pro_only_once_per_day(): void
+    {
+        $karu = $this->makeUser('karu');
+        $machine = Machine::create(['code' => 'CUTL-501', 'type' => 'CUTL']);
+        $area = Area::create(['name' => 'Area 01']);
+        $date = now()->subDay()->toDateString();
+        $form = function (int $shift, array $items) use ($karu, $machine, $area, $date) {
+            $f = ProductionForm::create(['form_date' => $date, 'shift' => $shift, 'area_id' => $area->id, 'user_id' => $karu->id]);
+            foreach ($items as $i => [$pro, $plan]) {
+                $f->items()->create(['machine_id' => $machine->id, 'machine_type' => 'laser', 'order_no' => $pro, 'planned_qty' => $plan, 'ok_qty' => 10, 'sort' => $i]);
+            }
+        };
+        // PRO 400010 jalan di shift 1 & 2 (dan dua baris di shift 1): planning diambil yang pertama, 1000
+        $form(1, [['400010', 1000], ['400010', 1000], ['400020', 250]]);
+        $form(2, [['400010', 800]]);
+
+        $this->actingAs($this->makeUser('produksi'))->get(route('forms.production.area', [$date, $area->id]))->assertOk()
+            ->assertSee('Qty planning 1.250 pcs')
+            ->assertSeeInOrder(['Shift 1', '1.250', 'Shift 2', '800']);
+    }
+
     public function test_old_production_form_stays_editable_on_its_own_date_and_exactly_150_percent_is_accepted(): void
     {
         $karu = $this->makeUser('karu');
@@ -287,8 +308,8 @@ class AccessAndFormsTest extends TestCase
         [$a1, $a2] = [Area::create(['name' => 'Area 01']), Area::create(['name' => 'Area 02'])];
         $inArea = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP', 'area_id' => $a1->id]);
         $otherArea = Machine::create(['code' => 'CUTP-502', 'type' => 'CUTP', 'area_id' => $a2->id]);
-        $payload = fn (Machine $machine) => ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'area_id' => $a1->id, 'items' => [[
-            'machine_id' => $machine->id, 'order_no' => '408894', 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
+        $payload = fn (Machine $machine, string $pro = '408894') => ['form_date' => now()->toDateString(), 'operator_name' => 'Budi Operator', 'shift' => 1, 'area_id' => $a1->id, 'items' => [[
+            'machine_id' => $machine->id, 'order_no' => $pro, 'dimension' => 'Ø10', 'planned_start' => '07:30', 'planned_qty' => 10,
             'working_minutes' => 400, 'cutting_minutes' => 400, 'std_output' => 200, 'act_output' => 170, 'ok_qty' => 10, 'note' => 'Lancar',
         ]]];
 
@@ -308,7 +329,7 @@ class AccessAndFormsTest extends TestCase
         // form lama yang mesinnya beda area tetap bisa diedit selama mesinnya tidak diganti
         $old = ProductionForm::create(['form_date' => now()->toDateString(), 'shift' => 2, 'area_id' => $a1->id, 'user_id' => $karu->id, 'created_by' => $karu->id]);
         $old->items()->create(['machine_id' => $otherArea->id, 'machine_type' => 'umum', 'order_no' => '408895']);
-        $this->actingAs($karu)->putJson("/forms/produksi/{$old->id}", ['shift' => 2] + $payload($otherArea))->assertOk();
+        $this->actingAs($karu)->putJson("/forms/produksi/{$old->id}", ['shift' => 2] + $payload($otherArea, '408895'))->assertOk();
     }
 
     public function test_production_list_ignores_malformed_filters_and_rejects_bad_dates_and_areas(): void

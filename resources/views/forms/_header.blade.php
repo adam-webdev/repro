@@ -87,8 +87,14 @@
     @if (empty($noPerson))
     <label class="block">
         <span class="label">{{ $personField['label'] }} *</span>
-        <input class="input w-full" x-model="f.{{ $personField['key'] }}" maxlength="{{ $personField['max'] }}" autocomplete="off" placeholder="{{ $personField['hint'] }}"
+        {{-- Nama operator: pilihan dari Data master › Operator (masih bisa diketik bila nama belum terdaftar) --}}
+        @php($operatorNames = $personField['key'] === 'operator_name' ? \App\Models\Operator::pickList() : collect())
+        <input class="input w-full" x-model="f.{{ $personField['key'] }}" maxlength="{{ $personField['max'] }}" autocomplete="off"
+               placeholder="{{ $operatorNames->isNotEmpty() ? 'Pilih atau ketik nama operator' : $personField['hint'] }}" @if ($operatorNames->isNotEmpty()) list="operator-names" @endif
                :class="err('{{ $personField['key'] }}') && 'is-invalid'" :data-error="err('{{ $personField['key'] }}') ? 1 : null">
+        @if ($operatorNames->isNotEmpty())
+            <datalist id="operator-names">@foreach ($operatorNames as $name)<option value="{{ $name }}"></option>@endforeach</datalist>
+        @endif
         <span class="field-err" x-text="err('{{ $personField['key'] }}')"></span>
     </label>
     @endif

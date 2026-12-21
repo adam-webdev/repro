@@ -42,6 +42,7 @@ class DatabaseSeeder extends Seeder
         foreach (config('production.downtimes') as $key => $def) {
             DowntimeReason::updateOrCreate(['key' => $key], [
                 'downtime_category_id' => $cats[$def[0]],
+                'dt_type' => $def[0] === 'setup' ? 'setup' : (in_array($key, config('production.planned_downtimes'), true) ? 'planned' : 'unplanned'),
                 'name' => $def[1],
                 'frequency_key' => $def[2] ?? null,
                 'sort' => ++$i,
@@ -56,16 +57,19 @@ class DatabaseSeeder extends Seeder
     private function seedFormOptions(): void
     {
         $reasons = DowntimeReason::pluck('id', 'key')->all();
+        $reasonTypes = DowntimeReason::pluck('dt_type', 'key')->all();
         $opts = config('production.form_options');
-        $put = function (string $group, ?string $type, array $items) use ($reasons) {
+        $put = function (string $group, ?string $type, array $items) use ($reasons, $reasonTypes, $opts) {
             $i = 0;
             foreach ($items as $label => $key) {
                 if (is_int($label)) {
                     [$label, $key] = [$key, null];
                 }
+                // kategori Planned / Unplanned DT: ikut kolom DT Excel bila terhubung, selain itu dari config form_options.dt_types
+                $dtType = $group === 'dt' ? ($opts['dt_types'][$type ?? 'umum'][$label] ?? ($key ? ($reasonTypes[$key] ?? null) : null)) : null;
                 FormOption::updateOrCreate(
                     ['group' => $group, 'machine_type' => $type, 'label' => $label],
-                    ['downtime_reason_id' => $key ? ($reasons[$key] ?? null) : null, 'sort' => ++$i, 'is_active' => true],
+                    ['downtime_reason_id' => $key ? ($reasons[$key] ?? null) : null, 'dt_type' => $dtType, 'sort' => ++$i, 'is_active' => true],
                 );
             }
         };

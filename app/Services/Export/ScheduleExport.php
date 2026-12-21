@@ -6,7 +6,9 @@ use App\Models\ProductionSchedule;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
+use PhpOffice\PhpSpreadsheet\Cell\DefaultValueBinder;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
@@ -16,7 +18,7 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
 /**
  * Export schedule produksi + actual isian karu, tata letak mengikuti sheet DATA template schedule (docs "tamplate schedule").
- *  - DATA        : satu baris = satu baris schedule. Kolom B–U dari schedule (template PPIC "tamplate schedule sesuai pro"), kolom actual
+ *  - DATA        : satu baris = satu baris schedule. Kolom B–V dari schedule (template PPIC "tamplate schedule sesuai pro" + QTY PLANNING HARI di O), kolom actual
  *                  (OK, NC, NG, JK, CT, SU, DT) dari Form Rekapan karu dengan tanggal, mesin & No. PRO yang sama; TOTAL STD, ACT/JAM, ACT/PLAN,
  *                  ACT/STD% & CT% rumus seperti template (TOTAL STD = PCS / JAM ÷ 60 × CT).
  *  - INPUT KARU  : semua isian Form Rekapan pada rentang tanggal & filter area / mesin / proses yang sama, termasuk PRO di luar schedule.
@@ -117,9 +119,11 @@ class ScheduleExport
         $groups = $inputs->filter(fn ($r) => $r->order_no)->groupBy('key');
         $byPro = $groups->keys()->groupBy(fn (string $key) => explode('|', $key)[0].'|'.explode('|', $key)[2]);
         $used = [];
+        $daily = [];
 
         $row = self::FIRST_ROW;
         foreach ($schedules as $s) {
+            $daily[$row] = $s->daily_planned_qty;
             $date = $s->schedule_date->toDateString();
             $keys = [];
             if ($s->order_no) {
@@ -199,6 +203,27 @@ class ScheduleExport
             $ws->getColumnDimension($col)->setWidth(9);
         }
         $ws->getColumnDimension('A')->setWidth(2);
+
+        // QTY PLANNING HARI disisipkan setelah PLANNING PCS; rumus, filter & format kolom sesudahnya ikut bergeser.
+        // Saat menggeser, PhpSpreadsheet menulis ulang rumus lewat setValue: pakai binder bawaan supaya tetap rumus (teks isian ditulis eksplisit, tidak ikut).
+        $binder = Cell::getValueBinder();
+        Cell::setValueBinder(new DefaultValueBinder);
+        try {
+            $ws->insertNewColumnBefore('O');
+        } finally {
+            Cell::setValueBinder($binder);
+        }
+        $this->text($ws, 'O'.self::HEADER_ROW, 'QTY PLANNING HARI');
+        foreach ($daily as $r => $qty) {
+            $ws->setCellValue("O{$r}", $qty);
+        }
+        $this->formula($ws, 'O4', '=SUBTOTAL(9,O'.self::FIRST_ROW.':O'.$last.')');
+        // ACT/PLAN dibanding QTY PLANNING HARI bila ada (PLANNING PCS bisa berupa total PRO), selain itu PLANNING PCS
+        foreach (array_keys($daily) as $r) {
+            $this->formula($ws, "Y{$r}", "=IFERROR(AE{$r}/IF(O{$r}=\"\",N{$r},O{$r}),\"\")");
+        }
+        $this->formula($ws, 'Y4', '=IFERROR(AE4/IF(O4>0,O4,N4),"")');
+        $ws->getColumnDimension('O')->setWidth(10);
 
         return $used;
     }

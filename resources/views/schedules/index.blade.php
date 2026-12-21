@@ -58,7 +58,7 @@
                     <x-icon name="file-spreadsheet" :size="24" :stroke="1.5" style="color:var(--muted)" />
                     <span class="min-w-0">
                         <span class="block text-[14px] font-medium truncate" x-text="name || 'Pilih file schedule (.xlsm / .xlsx)'"></span>
-                        <span class="block text-[12px]" style="color:var(--muted)">Yang dibaca kolom B–U: TANGGAL, CUSTOMER, WORK CENTER, NO PRO, KODE MATERIAL, PS, SPEC, D, T, L, PLANNING PCS, PLANNING KG, Bahan LT, SET UP, JAM KERJA, REMARKS, TOTAL JAM, PCS / JAM. Kolom aktual (TOTAL STD s.d. DT) diabaikan; area &amp; proses mengikuti master mesin.</span>
+                        <span class="block text-[12px]" style="color:var(--muted)">Sheet SCHEDULE per tanggal (baris PLAN): WORK CENTER, NO PRO, CUSTOMER, KODE MATERIAL, PS, SPEC, D, T, L, PCS (total PRO), KG, LOG TUBE, SET UP, Jam Kerja (mulai), REMARKS, Total (jam), Pcs/ Jam, dan angka di kolom tanggal = qty planning hari itu (hanya hari ini s/d {{ \App\Services\ScheduleService::MAX_DAYS_AHEAD }} hari ke depan). Sheet DATA lama (kolom TANGGAL, PLANNING PCS, QTY PLANNING HARI, …) tetap bisa. File .xlsb disimpan dulu sebagai .xlsx / .xlsm. Yang diganti hanya schedule tanggal &amp; proses yang ada di file; area &amp; proses mengikuti master mesin.</span>
                     </span>
                     <input type="file" name="file" accept=".xlsx,.xlsm" class="hidden" @change="name = $event.target.files[0]?.name || ''">
                 </label>
@@ -165,22 +165,26 @@
         <div class="overflow-x-auto">
             <table class="tbl tbl-compact">
                 <thead><tr>
+                    <th title="Kolom STATUS di file schedule PPIC (OPEN / CLOSE); hanya info, status PRO aplikasi ada di kolom paling kanan">Status PPIC</th>
                     <th>Area</th><th>Customer</th><th>Proses</th><th>Mesin</th><th>No. PRO</th><th>Kode material</th><th>PS</th><th>Spec</th>
                     <th class="num">D</th><th class="num">T</th><th class="num">L</th>
-                    <th class="num">Planning pcs</th><th class="num">Planning kg</th><th>Bahan LT</th><th class="num">Set up</th><th class="num">Jam kerja</th><th>Remarks</th><th class="num">Total jam</th><th class="num">Pcs / jam</th>
+                    <th class="num">Planning pcs</th><th class="num" title="Target tanggal ini; di bawahnya rincian tanggal lain PRO yang sama">Qty planning hari</th><th class="num">Planning kg</th><th>Bahan LT</th><th class="num">Set up</th>
+                    <th title="Tanggal & jam mulai (kolom Jam Kerja file PPIC)">Start</th><th>Finish</th><th class="num">Jam kerja</th><th>Remarks</th><th class="num">Total jam</th><th class="num">Pcs / jam</th>
+                    <th>Ukuran</th><th class="num">Running (jam)</th><th class="num" title="Jam ke- sejak awal antrian mesin (kolom Start file PPIC)">Start (jam ke-)</th><th class="num" title="Jam ke- sejak awal antrian mesin (kolom Stop file PPIC)">Stop (jam ke-)</th>
                     <th class="num" title="Hasil OK PRO ini di mesin & tanggal ini (semua shift): dari laporan produksi hasil import admin; shift yang belum diimport sementara dari Form Rekapan karu">Aktual OK</th>
                     <th title="Open = belum dikerjakan · Proses = sudah ada hasil OK (import / Form Rekapan) · Selesai / Cancel = ditutup supervisor">Status PRO</th>
                     @if ($canEdit)<th></th>@endif
                 </tr></thead>
                 <tbody>
                     @forelse ($schedules->groupBy(fn ($s) => $s->schedule_date->toDateString()) as $date => $rows)
-                        <tr><td colspan="{{ $canEdit ? 22 : 21 }}" class="!py-2 font-semibold" style="background:var(--surface-2)">
+                        <tr><td colspan="{{ $canEdit ? 30 : 29 }}" class="!py-2 font-semibold" style="background:var(--surface-2)">
                             {{ \Carbon\Carbon::parse($date)->translatedFormat('l, d M Y') }}
-                            <span class="font-normal text-[12px] ml-2" style="color:var(--muted)">{{ $rows->count() }} baris{{ $schedules->hasPages() ? ' di halaman ini' : '' }} · planning {{ $num($rows->sum('planned_qty')) }} pcs</span>
+                            <span class="font-normal text-[12px] ml-2" style="color:var(--muted)">{{ $rows->count() }} baris{{ $schedules->hasPages() ? ' di halaman ini' : '' }} · planning {{ $num($rows->sum(fn ($s) => $s->daily_planned_qty ?? $s->planned_qty)) }} pcs</span>
                         </td></tr>
                         @foreach ($rows as $s)
                             @php $p = $progress[$s->id]; @endphp
                             <tr>
+                                <td>@if ($s->ppic_status)<span class="chip {{ $s->ppic_status === 'CLOSE' ? 'chip-ok' : 'chip-muted' }}">{{ $s->ppic_status }}</span>@else–@endif</td>
                                 <td>{{ $s->area?->name ?? '–' }}</td>
                                 <td class="max-w-[220px] truncate" title="{{ $s->customer?->name }}">{{ $s->customer?->name ?? '–' }}</td>
                                 <td>{{ \App\Models\ProductionSchedule::processName($s->machine?->type) }}</td>
@@ -193,43 +197,81 @@
                                 <td class="num">{{ $dec($s->thickness_mm) }}</td>
                                 <td class="num">{{ $dec($s->length_mm) }}</td>
                                 <td class="num font-medium">{{ $num($s->planned_qty) }}</td>
+                                <td class="num">
+                                    <span class="font-medium">{{ $num($s->daily_planned_qty) }}</span>
+                                    @if (! empty($dailyPlans[$s->id]))
+                                        {{-- rincian qty per tanggal PRO yang sama di mesin ini; tanggal baris ini ditebalkan --}}
+                                        <span class="block text-[11px] leading-snug whitespace-nowrap" style="color:var(--muted)">
+                                            @foreach ($dailyPlans[$s->id] as $d)
+                                                <span class="block {{ $d['date'] === $s->schedule_date->toDateString() ? 'font-semibold' : '' }}" style="{{ $d['date'] === $s->schedule_date->toDateString() ? 'color:var(--ink)' : '' }}">{{ \Carbon\Carbon::parse($d['date'])->format('d/m') }} · {{ $num($d['qty']) }}</span>
+                                            @endforeach
+                                        </span>
+                                    @endif
+                                </td>
                                 <td class="num">{{ $dec($s->planned_kg) }}</td>
                                 <td>{{ $s->material_lt ?? '–' }}</td>
                                 <td class="num">{{ $dec($s->setup_time) }}</td>
+                                <td class="whitespace-nowrap">{{ $s->start_at?->format('d/m H:i') ?? '–' }}</td>
+                                <td class="whitespace-nowrap">{{ $s->finish_at?->format('d/m H:i') ?? '–' }}</td>
                                 <td class="num">{{ $dec($s->work_time) }}</td>
                                 <td class="max-w-[200px] truncate" title="{{ $s->remarks }}">{{ $s->remarks ?? '–' }}</td>
                                 <td class="num">{{ $dec($s->total_hours) }}</td>
                                 <td class="num">{{ $num($s->std_per_hour) }}</td>
+                                <td class="whitespace-nowrap">{{ $s->size_code ?? '–' }}</td>
+                                <td class="num">{{ $dec($s->running_hours) }}</td>
+                                <td class="num">{{ $dec($s->start_hour) }}</td>
+                                <td class="num">{{ $dec($s->stop_hour) }}</td>
                                 <td class="num">{{ $p['actual_ok'] ? $num($p['actual_ok']) : '–' }}</td>
                                 <td>
                                     @php
-                                        $tip = 'Total OK '.$num($p['pro_ok']).($p['pro_plan'] ? ' dari planning '.$num($p['pro_plan']).' · sisa '.$num($p['remaining']) : '')
+                                        $waste = $p['pro_used'] - $p['pro_ok'];
+                                        $tip = 'Terpakai '.$num($p['pro_used']).' (OK '.$num($p['pro_ok']).' + Reject / NC '.$num($waste).')'
+                                            .($p['pro_plan'] ? ' dari planning '.$num($p['pro_plan']).' · sisa '.$num($p['remaining']) : '')
                                             .($p['provisional_ok'] ? ' · '.$num($p['provisional_ok']).' pcs masih dari Form Rekapan karu (sementara, menunggu import)' : '');
                                         $closedTip = $p['closed'] ? ' · ditutup '.$p['status_by'].' '.$p['status_at'].($p['status_note'] ? ' · '.$p['status_note'] : '') : '';
                                     @endphp
-                                    @if ($p['status'] === 'selesai')
-                                        <span class="chip chip-ok" title="{{ $tip.$closedTip }}">Selesai</span>
-                                    @elseif ($p['status'] === 'cancel')
-                                        <span class="chip chip-crit" title="{{ $tip.$closedTip }}">Cancel</span>
-                                    @elseif ($p['status'] === 'proses')
-                                        <span class="chip chip-info" title="{{ $tip }}">Proses {{ $p['pro_plan'] ? $num(min(999, $p['pro_ok'] / $p['pro_plan'] * 100), 0).'%' : $num($p['pro_ok']).' pcs' }}</span>
-                                    @else
-                                        <span class="chip chip-muted" title="{{ $tip }}">Open</span>
-                                    @endif
-                                    @if ($s->source === 'manual')<span class="chip chip-warn ml-1" title="Ditambah / diedit di aplikasi oleh {{ $s->updater?->name }}">Manual</span>@elseif ($s->updated_at->gt($s->created_at->copy()->addSecond()))<span class="chip chip-warn ml-1" title="Diedit oleh {{ $s->updater?->name }} {{ $s->updated_at->format('d/m H:i') }}">Diedit</span>@endif
+                                    @php
+                                        $label = ['selesai' => 'Selesai', 'cancel' => 'Cancel', 'proses' => 'Proses', 'open' => 'Open'][$p['status']];
+                                        $chip = ['selesai' => 'chip-ok', 'cancel' => 'chip-crit', 'proses' => 'chip-info', 'open' => 'chip-muted'][$p['status']];
+                                        $pctPro = $p['pro_plan'] ? $p['pro_used'] / $p['pro_plan'] * 100 : null;
+                                        $barColor = match (true) {
+                                            $p['status'] === 'cancel' => 'var(--st-crit)',
+                                            $p['status'] === 'selesai' || ($pctPro ?? 0) >= 100 => 'var(--st-good)',
+                                            default => 'var(--st-info)',
+                                        };
+                                    @endphp
+                                    <div class="pro-progress" title="{{ $tip.$closedTip }}">
+                                        <div class="flex items-center justify-between gap-2">
+                                            <span class="chip {{ $chip }}">{{ $label }}</span>
+                                            <span class="text-[12px] font-medium tabular-nums">{{ $pctPro !== null ? $num(min(999, $pctPro), 0).'%' : $num($p['pro_used']).' pcs' }}</span>
+                                        </div>
+                                        @if ($pctPro !== null)
+                                            <div class="pro-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ (int) min(100, round($pctPro)) }}" aria-label="Progress PRO {{ $s->order_no }}">
+                                                <span style="width:{{ min(100, round($pctPro, 1)) }}%;background:{{ $barColor }}"></span>
+                                            </div>
+                                            <div class="text-[11px] tabular-nums" style="color:var(--muted)">{{ $num($p['pro_used']) }} / {{ $num($p['pro_plan']) }} pcs{{ $waste > 0 ? ' · OK '.$num($p['pro_ok']) : '' }}</div>
+                                        @endif
+                                    </div>
+                                    @if ($s->source === 'manual')<span class="chip chip-warn mt-1" title="Ditambah / diedit di aplikasi oleh {{ $s->updater?->name }}">Manual</span>@elseif ($s->updated_at->gt($s->created_at->copy()->addSecond()))<span class="chip chip-warn mt-1" title="Diedit oleh {{ $s->updater?->name }} {{ $s->updated_at->format('d/m H:i') }}">Diedit</span>@endif
                                 </td>
                                 @if ($canEdit)
                                     <td class="text-right">
+                                        <div class="inline-flex items-center gap-1 whitespace-nowrap">
                                         @if ($s->order_no)
-                                        <button type="button" class="icon-btn" title="Status PRO (selesai / cancel / buka lagi)" aria-label="Ubah status PRO {{ $s->order_no }}"
-                                                @click="openStatus(@js(['order_no' => $s->order_no, 'status' => $p['status'], 'note' => $p['status_note'], 'pro_ok' => $p['pro_ok'], 'pro_plan' => $p['pro_plan']]))"><x-icon name="circle-check-big" :size="15" /></button>
+                                            @php $statusData = ['order_no' => $s->order_no, 'note' => $p['status_note'], 'pro_ok' => $p['pro_ok'], 'pro_plan' => $p['pro_plan']]; @endphp
+                                            @if ($p['closed'])
+                                                <button type="button" class="btn btn-mini" title="Buka lagi PRO {{ $s->order_no }}: muncul lagi di pencarian form karu" @click="openStatus(@js($statusData), 'open')"><x-icon name="rotate-ccw" :size="13" />Buka lagi</button>
+                                            @else
+                                                <button type="button" class="btn btn-mini" title="Tandai PRO {{ $s->order_no }} selesai" @click="openStatus(@js($statusData), 'selesai')"><x-icon name="circle-check-big" :size="13" />Selesai</button>
+                                                <button type="button" class="btn btn-mini btn-danger" title="Batalkan PRO {{ $s->order_no }} (semua mesin & tanggal)" @click="openStatus(@js($statusData), 'cancel')"><x-icon name="ban" :size="13" />Cancel</button>
+                                            @endif
                                         @endif
                                         @if ($p['closed'])
                                             {{-- PRO Selesai / Cancel: schedule terkunci (buka lagi status PRO bila perlu diubah) --}}
                                             <span class="icon-btn" style="color:var(--muted)" title="PRO sudah {{ ucfirst($p['status']) }}: schedule terkunci. Buka lagi status PRO bila perlu diubah." aria-label="Schedule terkunci"><x-icon name="lock" :size="15" /></span>
                                         @else
                                         <button type="button" class="icon-btn" title="{{ $s->schedule_date->toDateString() < $today ? 'Edit (tanggal lalu: hanya kolom yang masih kosong)' : 'Edit' }}" aria-label="Edit schedule PRO {{ $s->order_no }}" @click="openEdit(@js($rowData($s)))"><x-icon name="pencil" :size="15" /></button>
-                                        @if ($s->schedule_date->toDateString() >= $today)
+                                        @if ($s->schedule_date->toDateString() >= $today || ! $p['has_output'])
                                         <form method="POST" action="{{ route('schedules.destroy', $s) }}" class="inline" data-confirm="Hapus schedule {{ $s->order_no ? 'PRO '.$s->order_no : 'tanpa No. PRO' }} ({{ $s->machine?->code ?? 'mesin belum ada' }}, {{ $s->schedule_date->format('d/m/Y') }})?" onsubmit="return confirm(this.dataset.confirm)">
                                             @csrf @method('DELETE')
                                             <input type="hidden" name="back" value="{{ $back }}">
@@ -237,12 +279,13 @@
                                         </form>
                                         @endif
                                         @endif
+                                        </div>
                                     </td>
                                 @endif
                             </tr>
                         @endforeach
                     @empty
-                        <tr><td colspan="{{ $canEdit ? 22 : 21 }}" class="text-center !py-10" style="color:var(--muted)">Belum ada schedule untuk filter ini.</td></tr>
+                        <tr><td colspan="{{ $canEdit ? 30 : 29 }}" class="text-center !py-10" style="color:var(--muted)">Belum ada schedule untuk filter ini.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -292,12 +335,22 @@
                     <label class="block"><span class="label">T (mm)</span><input type="number" step="0.01" min="0" name="thickness_mm" x-model="row.thickness_mm" :readonly="locked('thickness_mm')" class="input w-full"></label>
                     <label class="block"><span class="label">L (mm)</span><input type="number" step="0.01" min="0" name="length_mm" x-model="row.length_mm" :readonly="locked('length_mm')" class="input w-full"></label>
                     <label class="block"><span class="label">Planning pcs</span><input type="number" min="0" name="planned_qty" x-model="row.planned_qty" :readonly="locked('planned_qty')" class="input w-full"></label>
+                    <label class="block"><span class="label">Qty planning hari</span><input type="number" min="0" name="daily_planned_qty" x-model="row.daily_planned_qty" :readonly="locked('daily_planned_qty')" class="input w-full"></label>
                     <label class="block"><span class="label">Planning kg</span><input type="number" step="0.01" min="0" name="planned_kg" x-model="row.planned_kg" :readonly="locked('planned_kg')" class="input w-full"></label>
                     <label class="block"><span class="label">Bahan LT</span><input name="material_lt" x-model="row.material_lt" :readonly="locked('material_lt')" maxlength="60" class="input w-full"></label>
                     <label class="block"><span class="label">Set up</span><input type="number" step="0.01" min="0" name="setup_time" x-model="row.setup_time" :readonly="locked('setup_time')" class="input w-full"></label>
                     <label class="block"><span class="label">Jam kerja</span><input type="number" step="0.01" min="0" name="work_time" x-model="row.work_time" :readonly="locked('work_time')" class="input w-full"></label>
                     <label class="block"><span class="label">Total jam</span><input type="number" step="0.01" min="0" name="total_hours" x-model="row.total_hours" :readonly="locked('total_hours')" class="input w-full"></label>
                     <label class="block"><span class="label">Pcs / jam</span><input type="number" min="0" name="std_per_hour" x-model="row.std_per_hour" :readonly="locked('std_per_hour')" class="input w-full"></label>
+                    <label class="block"><span class="label">Status PPIC</span>
+                        <select name="ppic_status" x-model="row.ppic_status" :disabled="locked('ppic_status')" class="input w-full">
+                            <option value="">–</option>
+                            @foreach (\App\Models\ProductionSchedule::PPIC_STATUSES as $st)<option value="{{ $st }}">{{ $st }}</option>@endforeach
+                        </select></label>
+                    <label class="block"><span class="label">Ukuran</span><input name="size_code" x-model="row.size_code" :readonly="locked('size_code')" maxlength="30" class="input w-full"></label>
+                    <label class="block"><span class="label">Running (jam)</span><input type="number" step="0.01" min="0" name="running_hours" x-model="row.running_hours" :readonly="locked('running_hours')" class="input w-full"></label>
+                    <label class="block"><span class="label">Start (jam ke-)</span><input type="number" step="0.01" min="0" name="start_hour" x-model="row.start_hour" :readonly="locked('start_hour')" class="input w-full"></label>
+                    <label class="block"><span class="label">Stop (jam ke-)</span><input type="number" step="0.01" min="0" name="stop_hour" x-model="row.stop_hour" :readonly="locked('stop_hour')" class="input w-full"></label>
                     <label class="block col-span-2 sm:col-span-3"><span class="label">Remarks</span><input name="remarks" x-model="row.remarks" :readonly="locked('remarks')" maxlength="191" class="input w-full"></label>
                 </div>
                 <div class="card-pad pt-0 flex justify-end gap-2">
@@ -313,25 +366,19 @@
                 <input type="hidden" name="order_no" :value="st.order_no">
                 <input type="hidden" name="back" value="{{ $back }}">
                 <div class="card-pad flex items-center gap-3 border-b" style="border-color:var(--border)">
-                    <div class="flex-1"><div class="card-title" x-text="'Status PRO ' + st.order_no"></div>
+                    <div class="flex-1"><div class="card-title" x-text="({ selesai: 'Tandai Selesai', cancel: 'Cancel', open: 'Buka lagi' })[st.status] + ' · PRO ' + st.order_no"></div>
                         <div class="card-sub" x-text="'Hasil OK: ' + nf(st.pro_ok) + (st.pro_plan ? ' dari planning ' + nf(st.pro_plan) + ' pcs' : ' pcs')"></div></div>
                     <button type="button" class="icon-btn" @click="st.show = false" aria-label="Tutup"><x-icon name="x" :size="17" /></button>
                 </div>
                 <div class="card-pad space-y-3">
-                    <div class="grid grid-cols-3 gap-2">
-                        <template x-for="o in [['open', 'Open / Proses'], ['selesai', 'Selesai'], ['cancel', 'Cancel']]" :key="o[0]">
-                            <label class="btn !h-10 justify-center" :class="st.status === o[0] && 'btn-primary'">
-                                <input type="radio" name="status" class="sr-only" :value="o[0]" x-model="st.status"><span x-text="o[1]"></span>
-                            </label>
-                        </template>
-                    </div>
-                    <p class="text-[12.5px]" style="color:var(--muted)" x-text="st.status === 'open' ? 'PRO tampil lagi di pencarian form karu.' : 'PRO tidak muncul lagi di pencarian form karu. Riwayatnya tetap ada di daftar schedule.'"></p>
+                    <input type="hidden" name="status" :value="st.status">
+                    <p class="text-[12.5px]" style="color:var(--muted)" x-text="st.status === 'open' ? 'PRO tampil lagi di pencarian form karu dan schedule-nya bisa diedit lagi.' : (st.status === 'cancel' ? 'Berlaku untuk PRO ini di semua mesin & tanggal: tidak muncul lagi di pencarian form karu. Bila hanya satu baris yang salah input (mis. mesin keliru), hapus baris itu saja.' : 'PRO tidak muncul lagi di pencarian form karu. Riwayatnya tetap ada di daftar schedule.')"></p>
                     <label class="block"><span class="label" x-text="st.status === 'cancel' ? 'Alasan cancel *' : 'Keterangan (opsional)'"></span>
                         <input name="note" x-model="st.note" maxlength="255" class="input" :required="st.status === 'cancel'" placeholder="mis. bahan habis, customer cukup 1.800"></label>
                 </div>
                 <div class="card-pad pt-0 flex justify-end gap-2">
                     <button type="button" class="btn" @click="st.show = false">Batal</button>
-                    <button class="btn btn-primary">Simpan status</button>
+                    <button class="btn" :class="st.status === 'cancel' ? 'btn-danger' : 'btn-primary'" x-text="({ selesai: 'Tandai Selesai', cancel: 'Cancel PRO', open: 'Buka lagi' })[st.status]"></button>
                 </div>
             </form>
         </div>

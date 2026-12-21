@@ -315,6 +315,27 @@ class RepairReportTest extends TestCase
         $this->actingAs($karu)->post(route('forms.repair.destroy-many'), ['ids' => []])->assertSessionHasErrors('ids');
     }
 
+    public function test_supervisor_filters_the_day_by_karu_name(): void
+    {
+        $supervisor = $this->user('produksi', 'Supervisor');
+        $friyono = $this->user('karu', 'Friyono');
+        $other = $this->user('karu', 'Purwadi');
+        $this->actingAs($friyono)->postJson(route('forms.repair.store'), $this->payload([], ['material_code' => 'MAT FRIYONO']))->assertOk();
+        $this->actingAs($other)->postJson(route('forms.repair.store'), $this->payload(['shift' => 1], ['material_code' => 'MAT PURWADI']))->assertOk();
+        $date = now()->subDay()->toDateString();
+
+        $this->actingAs($supervisor)->get(route('forms.repair.day', $date))->assertOk()
+            ->assertSee('MAT FRIYONO')->assertSee('MAT PURWADI')->assertSee('Filter karu')->assertDontSee('karu-filter-btn is-active');
+        // sebagian nama, beda huruf besar-kecil; tombol filter tampil aktif
+        $this->actingAs($supervisor)->get(route('forms.repair.day', [$date, 'karu' => 'friy']))->assertOk()
+            ->assertSee('MAT FRIYONO')->assertDontSee('MAT PURWADI')->assertSee('karu-filter-btn is-active')->assertSee('Karu: friy');
+        $this->actingAs($supervisor)->get(route('forms.repair.day', [$date, 'karu' => 'Budi']))->assertOk()
+            ->assertSee('Tidak ada laporan repair dari karu')->assertDontSee('MAT FRIYONO');
+        // karu hanya melihat laporannya sendiri, tanpa tombol filter
+        $this->actingAs($other)->get(route('forms.repair.day', [$date, 'karu' => 'friy']))->assertOk()
+            ->assertSee('MAT PURWADI')->assertDontSee('MAT FRIYONO')->assertDontSee('Filter karu');
+    }
+
     public function test_repair_machine_is_required_and_only_repair_machines_are_offered(): void
     {
         $karu = $this->user('karu', 'Kurniawan');

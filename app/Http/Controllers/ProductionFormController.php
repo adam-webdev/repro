@@ -135,14 +135,14 @@ class ProductionFormController extends Controller
     public function export(Request $request): StreamedResponse
     {
         [$query, $from, $to] = $this->filtered($request);
-        $query->with(['user', 'substituteFor', 'area', 'items.machine:id,code', 'items.problems.option', 'items.attachments'])
+        $query->with(['user', 'substituteFor', 'area', 'items.machine:id,code', 'items.problems.option', 'items.problems.attachments', 'items.attachments'])
             ->orderBy('form_date')->orderBy('shift')->orderBy('id');
 
         return response()->streamDownload(function () use ($query) {
             $writer = new Writer;
             $writer->openToFile('php://output');
             $writer->addRow(Row::fromValuesWithStyle([
-                'Tanggal', 'Shift', 'Karu', 'Area', 'Mesin', 'Jenis Mesin', 'No. PRO', 'Dimensi', 'Start Jam Planning', 'Qty Planning (pcs)',
+                'Tanggal', 'Shift', 'Karu', 'Area', 'Mesin', 'Jenis Mesin', 'No. PRO', 'Sumber PRO', 'Dimensi', 'Start Jam Planning', 'Qty Planning (pcs)',
                 'Waktu Kerja (mnt)', 'Cutting Time (mnt)', 'Std Output (pcs/jam)', 'Act Output (pcs/jam)', 'Hasil OK (pcs)',
                 'Reject (pcs)', 'Keterangan Reject', 'Hasil NC (pcs)', 'Keterangan NC', 'Productivity %', 'Set Up (mnt)', 'Bongkar (mnt)', 'Downtime (mnt)',
                 'Rincian Set Up / Bongkar / DT', 'Keterangan',
@@ -156,7 +156,10 @@ class ProductionFormController extends Controller
                     $notes = array_filter([$it->note, ...$it->attachments->map(fn ($a) => 'Foto: '.$a->url())->all()]);
                     $writer->addRow(SafeRow::fromValues([
                         $form->form_date->format('Y-m-d'), $form->shift, $form->karuLabel(), $form->area?->name ?? 'Semua area',
-                        $it->machine?->code, $types[$it->machine_type] ?? $it->machine_type, $it->order_no, $it->dimension,
+                        $it->machine?->code, $types[$it->machine_type] ?? $it->machine_type, $it->order_no,
+                        match ($it->pro_manual) {
+                            true => 'Manual karu', false => 'Jadwal', default => null
+                        }, $it->dimension,
                         $it->planned_start ? substr($it->planned_start, 0, 5) : null, $it->planned_qty,
                         $it->working_minutes, $it->cutting_minutes,
                         $it->std_output !== null ? (float) $it->std_output : null, $it->act_output !== null ? (float) $it->act_output : null,
@@ -164,7 +167,9 @@ class ProductionFormController extends Controller
                         MonitoringDailyService::productivity($pcs, (float) $it->planned_qty),
                         $minutes('setup'), $minutes('bongkar'), $minutes('dt'),
                         $it->problems->map(fn ($p) => (['setup' => 'Set Up', 'bongkar' => 'Bongkar'][$p->kind] ?? 'DT').': '
-                            .FormOption::display($p->option, $p->other_text).' ('.($p->minutes ?? 0).' mnt)')->join("\n"),
+                            .FormOption::display($p->option, $p->other_text).' ('.($p->minutes ?? 0).' mnt)'
+                            .($p->hasFollowUp() ? ' · Root cause: '.$p->root_cause.' · Tindakan: '.$p->corrective_action.' · PIC: '.$p->pic.' · Status: '.$p->statusLabel()
+                                .$p->attachments->map(fn ($a) => ' · Foto: '.$a->url())->join('') : ''))->join("\n"),
                         $notes ? implode("\n", $notes) : null,
                     ]));
                 }
@@ -202,7 +207,7 @@ class ProductionFormController extends Controller
     public function show(Request $request, ProductionForm $form)
     {
         $this->authorizeView($request, $form);
-        $form->load(['user.employee', 'area', 'creator', 'updater', 'items.machine', 'items.problems.option', 'items.attachments']);
+        $form->load(['user.employee', 'area', 'creator', 'updater', 'items.machine', 'items.problems.option', 'items.problems.attachments', 'items.attachments']);
 
         return view('forms.production.show', [
             'form' => $form,
@@ -214,7 +219,7 @@ class ProductionFormController extends Controller
     public function edit(Request $request, ProductionForm $form)
     {
         abort_unless(KaruFormService::canEdit($request->user(), $form), 403, 'Hanya Karu pembuat form atau Admin Master yang bisa mengubah form ini.');
-        $form->load(['items.problems', 'items.attachments', 'user']);
+        $form->load(['items.problems.option', 'items.problems.attachments', 'items.attachments', 'user']);
 
         return view('forms.production.form', [
             'form' => $form,
@@ -235,7 +240,13 @@ class ProductionFormController extends Controller
                     'problems' => $it->problems->map(fn ($p) => [
                         'kind' => $p->kind, 'option_id' => $p->form_option_id ?? ($p->other_text ? 'other' : ''),
                         'other_text' => $p->other_text, 'minutes' => $p->minutes,
+                        'root_cause' => $p->root_cause ?? '', 'corrective_action' => $p->corrective_action ?? '', 'pic' => $p->pic ?? '', 'status' => $p->status ?? '',
+                        'photos' => $p->attachments->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
                     ])->values(),
+                    // pilihan yang sudah tersimpan tapi kini nonaktif / bukan untuk jenis mesin ini: tetap tampil & boleh disimpan ulang
+                    'kept_options' => $it->problems->pluck('option')->filter()
+                        ->reject(fn ($o) => $o->is_active && $o->fitsMachineType($it->machine_type))
+                        ->unique('id')->map(fn ($o) => ['id' => $o->id, 'group' => $o->group, 'label' => $o->label])->values(),
                     'photos' => $it->attachments->map(fn ($a) => ['id' => $a->id, 'url' => $a->url()])->values(),
                 ])->values(),
             ],

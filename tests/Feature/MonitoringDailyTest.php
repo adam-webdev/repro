@@ -84,6 +84,33 @@ class MonitoringDailyTest extends TestCase
         $this->assertSame([['500000451041', 20, 15], ['500000451529', 0, 0]], array_map(fn ($r) => [$r['order_no'], $r['setup_minutes'], $r['dt_minutes']], $shift1));
     }
 
+    public function test_same_pro_running_twice_in_a_day_counts_only_the_first_planning_qty(): void
+    {
+        $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
+        $admin = User::create(['name' => 'Admin', 'username' => 'adm1', 'password' => 'rahasia123', 'role' => 'produksi', 'is_active' => true]);
+        $machine = Machine::create(['code' => 'CUTP-508', 'type' => 'CUTP']);
+        $other = Machine::create(['code' => 'CUTP-509', 'type' => 'CUTP']);
+
+        // PRO 451041 jalan di shift 1 lalu lanjut shift 2 (karu shift 2 mengisi ulang planning-nya), PRO 451529 sekali;
+        // PRO 451041 juga jalan di mesin lain: planning mesin itu tetap dihitung sendiri
+        $this->form('2026-11-20', 2, [
+            ['machine_id' => $machine->id, 'order_no' => '500000451041', 'planned_qty' => 900, 'working_minutes' => 480, 'ok_qty' => 400],
+        ]);
+        $this->form('2026-11-20', 1, [
+            ['machine_id' => $machine->id, 'order_no' => '500000451041', 'planned_qty' => 1000, 'planned_start' => '07:00', 'working_minutes' => 480, 'ok_qty' => 500],
+            ['machine_id' => $machine->id, 'order_no' => '500000451529', 'planned_qty' => 300, 'working_minutes' => 60, 'ok_qty' => 100],
+            ['machine_id' => $other->id, 'order_no' => '500000451041', 'planned_qty' => 1000, 'working_minutes' => 480, 'ok_qty' => 700],
+        ]);
+
+        $d = $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-11-20')->assertOk()->json();
+        // CUTP-508: 1000 (yang pertama, shift 1) + 300, bukan 1000 + 900 + 300; CUTP-509 punya planning sendiri 1000
+        $this->assertSame([['CUTP-508', 1300], ['CUTP-509', 1000]], array_map(fn ($m) => [$m['code'], $m['planned_qty']], $d['machines']));
+        $this->assertEquals([76.9, 70.0], [$d['machines'][0]['productivity'], $d['machines'][1]['productivity']]); // 1000 ÷ 1300, 700 ÷ 1000
+        $this->assertSame([2300, 2300], [$d['kpi']['planned_qty'], $d['month']['days'][19]['target']]);
+        // filter shift 2 saja: planning shift itu yang dipakai
+        $this->assertSame(900, $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-11-20&shift=2')->json('kpi.planned_qty'));
+    }
+
     public function test_monitoring_daily_numbers_come_from_karu_production_forms(): void
     {
         $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
@@ -99,7 +126,7 @@ class MonitoringDailyTest extends TestCase
 
         $this->form('2026-11-20', 1, [
             ['machine_id' => $m508->id, 'planned_start' => '07:00', 'planned_qty' => 1000, 'working_minutes' => 480, 'cutting_minutes' => 400, 'std_output' => 100, 'act_output' => 90,
-                'ok_qty' => 700, 'second_grade_qty' => 50, 'nc_qty' => 50, 'problems' => [
+                'ok_qty' => 700, 'second_grade_qty' => 50, 'reject_reason' => 'Penyok ujung', 'nc_qty' => 50, 'problems' => [
                     ['kind' => 'dt', 'form_option_id' => $briefing->id, 'minutes' => 30],
                     ['kind' => 'dt', 'form_option_id' => $briefing->id, 'minutes' => 10],
                     ['kind' => 'dt', 'form_option_id' => null, 'other_text' => 'Tunggu forklift', 'minutes' => 15],
@@ -148,8 +175,8 @@ class MonitoringDailyTest extends TestCase
         $this->assertEquals([1000, '07:00', 80], [$m['planned_qty'], $m['planned_start'], $m['productivity']]);
         $this->assertEquals([84.4, 15.6, 118.5, 90, 6.25], [$m['cutting_pct'], $m['loss_pct'], $m['efficiency'], $m['target_efficiency'], $m['ng_rate']]);
         $this->assertSame(['minutes' => 405, 'pct' => 84], $m['table']['cutting']);
-        // Actual / Standart = (act 90 ÷ std 100) × cutting time 84,4% ; tanpa act / std output = null
-        $this->assertEquals(76.0, $m['actual_standard']);
+        // Actual / Standart = act 90 ÷ std 100 × 100 (tidak dikali cutting time); tanpa act / std output = null
+        $this->assertEquals([90.0, 90.0, 100.0], [$m['actual_standard'], $m['act_output'], $m['std_output']]);
         $this->assertNull($d['machines'][0]['actual_standard']);
         $this->assertSame(['name' => 'Briefing', 'minutes' => 40, 'freq' => 2, 'pct' => 8], $m['table']['downtime'][0]);
         $this->assertSame('Lainnya: Tunggu forklift', $m['table']['downtime'][1]['name']);
@@ -160,8 +187,13 @@ class MonitoringDailyTest extends TestCase
         $this->assertSame([['name' => 'Bongkar Pasang Cekam', 'minutes' => 30, 'freq' => 1, 'pct' => 6]], $d['machines'][0]['table']['setup']);
         $this->assertSame([], $d['machines'][0]['table']['downtime']);
 
-        // NG tertinggi dari Reject: CUTP-505 hanya punya NC
+        // NG tertinggi dari Reject: CUTP-505 hanya punya NC; klik batang → PRO yang NG + keterangan NG
         $this->assertSame(['CUTP-508'], array_column($d['ng_top'], 'code'));
+        $this->assertSame([[null, 50, 800, 6.25, ['Penyok ujung'], [['shift' => 1, 'name' => 'Karu']]]],
+            array_map(fn ($p) => [$p['order_no'], $p['ng'], $p['pcs'], $p['rate'], $p['reasons'], $p['karus']], $d['ng_top'][0]['pros']));
+        $ngForKaru = $this->actingAs($this->karu)->getJson('/forms/monitoring/data?group=CUTP&date=2026-11-20')->json('ng_top.0.pros.0');
+        $this->assertArrayNotHasKey('karus', $ngForKaru);
+        $this->assertSame(['Penyok ujung'], $ngForKaru['reasons']);
 
         // Grup mesin bisa lebih dari satu (judul pakai nama proses); filter area dari area mesin
         $both = $this->actingAs($admin)->getJson('/forms/monitoring/data?groups[]=CUTP&groups[]=CUTL&date=2026-11-20')->assertOk()->json();

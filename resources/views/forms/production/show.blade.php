@@ -45,7 +45,9 @@
             <div class="card-pad !pb-3 flex flex-wrap items-center gap-3">
                 <span class="grid place-items-center w-8 h-8 rounded-full text-[13px] font-semibold" style="background:var(--surface-2)">{{ $i + 1 }}</span>
                 <div class="min-w-0 flex-1">
-                    <div class="text-[15px] font-semibold">{{ $it->machine?->code }}{{ $it->order_no ? ' · PRO '.$it->order_no : '' }}</div>
+                    <div class="text-[15px] font-semibold">{{ $it->machine?->code }}{{ $it->order_no ? ' · PRO '.$it->order_no : '' }}
+                        @if ($it->pro_manual)<span class="chip chip-warn !text-[11px] align-middle ml-1" title="PRO diketik manual oleh karu, tidak ada di Jadwal Produksi saat form disimpan">PRO manual</span>@endif
+                    </div>
                     <div class="text-[12.5px]" style="color:var(--muted)">{{ config('production.machine_types.'.$it->machine_type.'.label') }}{{ $it->dimension ? ' · '.$it->dimension : '' }}</div>
                 </div>
             </div>
@@ -77,9 +79,28 @@
                             @foreach ($it->problems as $p)
                                 <tr>
                                     <td><span class="chip {{ $p->kind === 'dt' ? 'chip-warn' : 'chip-muted' }}">{{ ['setup' => 'SET UP', 'bongkar' => 'BONGKAR'][$p->kind] ?? 'DT' }}</span></td>
-                                    <td class="!whitespace-normal">{{ \App\Models\FormOption::display($p->option, $p->other_text) }}</td>
+                                    <td class="!whitespace-normal">{{ \App\Models\FormOption::display($p->option, $p->other_text) }}
+                                        @if ($p->kind === 'dt' && $p->option)<span class="text-[11.5px] ml-1" style="color:var(--muted)">· {{ $p->option->categoryLabel() }}</span>@endif
+                                    </td>
                                     <td class="num">{{ $n($p->minutes) }}</td>
                                 </tr>
+                                {{-- downtime panjang: root cause, tindakan perbaikan, PIC, status & foto --}}
+                                @if ($p->hasFollowUp())
+                                    <tr>
+                                        <td></td>
+                                        <td colspan="2" class="!whitespace-normal">
+                                            <div class="grid sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[13px]">
+                                                <div><span class="text-[11.5px] block" style="color:var(--muted)">Problem / root cause</span>{{ $p->root_cause }}</div>
+                                                <div><span class="text-[11.5px] block" style="color:var(--muted)">Tindakan perbaikan</span>{{ $p->corrective_action }}</div>
+                                                <div><span class="text-[11.5px] block" style="color:var(--muted)">PIC</span>{{ $p->pic }}</div>
+                                                <div><span class="text-[11.5px] block" style="color:var(--muted)">Status</span><span class="chip {{ $p->status === 'close' ? 'chip-ok' : 'chip-crit' }}">{{ $p->statusLabel() }}</span></div>
+                                            </div>
+                                            @if ($p->attachments->isNotEmpty())
+                                                <div class="mt-2">@include('forms._gallery', ['photos' => $p->attachments])</div>
+                                            @endif
+                                        </td>
+                                    </tr>
+                                @endif
                             @endforeach
                             <tr><td colspan="2" style="color:var(--muted)">Total set up {{ $setup->sum('minutes') }} mnt · Bongkar {{ $bongkar->sum('minutes') }} mnt · DT {{ $dt->sum('minutes') }} mnt</td><td class="num font-semibold">{{ $it->problems->sum('minutes') }}</td></tr>
                             </tbody>

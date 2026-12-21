@@ -28,6 +28,7 @@ class ActivityLog extends Model
         'machine' => 'Master mesin',
         'material' => 'Master material',
         'customer' => 'Master customer',
+        'operator' => 'Master operator',
         'form_option' => 'Master pilihan form',
     ];
 
@@ -120,6 +121,7 @@ class ActivityLog extends Model
             'machine' => route('master.machines.index', ['status' => 'semua', 'q' => str_replace('Mesin ', '', (string) $this->subject_label)]),
             'material' => route('master.materials.index', ['q' => str_replace('Material ', '', (string) $this->subject_label)]),
             'customer' => route('master.customers.index', ['status' => 'semua', 'q' => str_replace('Customer ', '', (string) $this->subject_label)]),
+            'operator' => route('master.operators.index', ['status' => 'semua', 'q' => str_replace('Operator ', '', (string) $this->subject_label)]),
             'form_option' => route('master.options.index', ['group' => FormOption::where('id', $this->subject_id)->value('group')]),
             'production_schedule' => route('schedules.index', $this->subject_key ? ['from' => $this->subject_key] : []),
             'production_data' => $this->subject_key ? route('reports.index', [
@@ -171,7 +173,8 @@ class ActivityLog extends Model
             'must_change_password' => 'Wajib ganti password', 'employee_id' => 'ID karyawan', 'shift' => 'Shift',
             'schedule_date' => 'Tanggal', 'machine_id' => 'ID mesin', 'order_no' => 'No. PRO', 'customer_id' => 'ID customer', 'material_code' => 'Kode material',
             'diameter_mm' => 'D', 'thickness_mm' => 'T', 'length_mm' => 'L', 'start_at' => 'Start', 'finish_at' => 'Finish',
-            'std_per_hour' => 'STD pc/jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning',
+            'std_per_hour' => 'STD pc/jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning', 'daily_planned_qty' => 'Qty planning hari',
+            'ppic_status' => 'Status PPIC', 'size_code' => 'Ukuran', 'running_hours' => 'Running (jam)', 'start_hour' => 'Start (jam ke-)', 'stop_hour' => 'Stop (jam ke-)',
         ][$k] ?? $k;
     }
 }

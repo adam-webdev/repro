@@ -11,10 +11,12 @@ use App\Http\Controllers\ImportController;
 use App\Http\Controllers\MasterCustomerController;
 use App\Http\Controllers\MasterMachineController;
 use App\Http\Controllers\MasterMaterialController;
+use App\Http\Controllers\MasterOperatorController;
 use App\Http\Controllers\MasterOptionController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\PackingFormController;
 use App\Http\Controllers\PackingVerificationController;
+use App\Http\Controllers\PerformanceController;
 use App\Http\Controllers\ProductionFormController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\RepairReportController;
@@ -35,10 +37,15 @@ Route::middleware(['auth', 'role'])->group(function () {
 
     // Semua role
     Route::get('/', [DashboardController::class, 'index'])->name('dashboard');
-    Route::get('/dashboard/quality', [DashboardController::class, 'quality'])->name('dashboard.quality');
+    Route::get('/dashboard/qir', [DashboardController::class, 'qir'])->name('dashboard.qir');
+    Route::redirect('/dashboard/quality', '/');
     Route::get('/dashboard/downtime', [DashboardController::class, 'downtime'])->name('dashboard.downtime');
+    Route::get('/dashboard/performance', [PerformanceController::class, 'index'])->name('performance.index');
+    Route::get('/dashboard/performance/{process}', [PerformanceController::class, 'show'])->name('performance.show');
     Route::get('/dashboard/data', [DashboardController::class, 'data'])->name('dashboard.data');
     Route::get('/dashboard/downtime-detail', [DashboardController::class, 'downtimeDetail'])->name('dashboard.downtime-detail');
+    Route::get('/dashboard/downtime-type', [DashboardController::class, 'downtimeType'])->name('dashboard.downtime-type');
+    Route::get('/dashboard/downtime-top', [DashboardController::class, 'downtimeTop'])->name('dashboard.downtime-top');
     Route::get('/dashboard/trend', [DashboardController::class, 'trend'])->name('dashboard.trend');
     Route::get('/dashboard/kpi', [DashboardController::class, 'kpi'])->middleware('role:produksi')->name('dashboard.kpi');
     Route::get('/profile', [ProfileController::class, 'edit'])->name('profile.edit');
@@ -190,6 +197,12 @@ Route::middleware(['auth', 'role'])->group(function () {
             Route::put('/customer/{customer}', [MasterCustomerController::class, 'update'])->name('customers.update');
             Route::post('/customer/{customer}/toggle', [MasterCustomerController::class, 'toggle'])->name('customers.toggle');
 
+            Route::get('/operator', [MasterOperatorController::class, 'index'])->name('operators.index');
+            Route::post('/operator', [MasterOperatorController::class, 'store'])->name('operators.store');
+            Route::put('/operator/{operator}', [MasterOperatorController::class, 'update'])->name('operators.update');
+            Route::post('/operator/{operator}/toggle', [MasterOperatorController::class, 'toggle'])->name('operators.toggle');
+
+            Route::get('/downtime', [MasterOptionController::class, 'downtimes'])->name('downtimes.index');
             Route::get('/pilihan-form', [MasterOptionController::class, 'index'])->name('options.index');
             Route::post('/pilihan-form', [MasterOptionController::class, 'store'])->name('options.store');
             Route::put('/pilihan-form/{option}', [MasterOptionController::class, 'update'])->name('options.update');

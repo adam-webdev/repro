@@ -87,6 +87,15 @@ class DashboardRevisionTest extends TestCase
         $this->assertEquals([100.0, 2.0, 1.9], [$d['current']['productivity'], $d['current']['cutting_gap_hours'], $d['current']['defect_ratio']]);
         $this->assertEquals([50.0, 5.0, 1.92], [$d['previous']['productivity'], $d['previous']['cutting_gap_hours'], $d['previous']['defect_ratio']]);
 
+        // grafik perbandingan: tren per bulan sampai bulan terpilih (bawaan 6 bulan); 1 bulan tetap membandingkan dengan bulan lalu
+        $this->assertSame(['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11'], array_column($d['trend'], 'month'));
+        $d3 = $this->actingAs($admin)->getJson("/dashboard/kpi?type=dept&month=2026-11&range=3&area_id={$area3->id}")->assertOk()->json();
+        $this->assertSame(['2026-09', '2026-10', '2026-11'], array_column($d3['trend'], 'month'));
+        $this->assertEquals([null, 50.0, 100.0], array_column($d3['trend'], 'productivity'));
+        $this->assertSame(['2026-10', '2026-11'], array_column($this->actingAs($admin)->getJson('/dashboard/kpi?type=dept&month=2026-11&range=1')->json('trend'), 'month'));
+        $this->assertCount(12, $this->actingAs($admin)->getJson('/dashboard/kpi?type=dept&month=2026-11&range=12')->json('trend'));
+        $this->actingAs($admin)->getJson('/dashboard/kpi?type=dept&month=2026-11&range=5')->assertStatus(422)->assertJsonValidationErrors('range');
+
         $form = fn (User $karu, string $date, int $ok, int $reject, int $nc, int $working, int $cutting, bool $deleted = false) => DB::table('production_form_items')->insert([
             'production_form_id' => DB::table('production_forms')->insertGetId([
                 'form_date' => $date, 'shift' => 1, 'area_id' => $area3->id, 'user_id' => $karu->id, 'deleted_at' => $deleted ? now() : null,
@@ -98,13 +107,20 @@ class DashboardRevisionTest extends TestCase
         $form($syarif, '2026-11-05', 9000, 0, 0, 60, 60, deleted: true);
         $form($other, '2026-11-03', 9000, 0, 0, 60, 60);
 
-        $d = $this->actingAs($admin)->getJson("/dashboard/kpi?type=individu&month=2026-11&user_id={$syarif->id}")->assertOk()->json();
+        $d = $this->actingAs($admin)->getJson("/dashboard/kpi?type=individu&month=2026-11&user_ids[]={$syarif->id}")->assertOk()->json();
         $this->assertSame(['output' => 600, 'ng' => 10, 'total' => 650, 'rows' => 2], array_intersect_key($d['current'], array_flip(['output', 'ng', 'total', 'rows'])));
         $this->assertEquals([75.0, 2.0, 1.54], [$d['current']['productivity'], $d['current']['cutting_gap_hours'], $d['current']['defect_ratio']]);
         $this->assertNull($d['previous']['productivity']);
 
-        $this->actingAs($admin)->getJson('/dashboard/kpi?type=individu&month=2026-11')->assertStatus(422)->assertJsonValidationErrors('user_id');
-        $this->actingAs($admin)->getJson("/dashboard/kpi?type=individu&month=2026-11&user_id={$admin->id}")->assertStatus(422);
+        // bandingkan beberapa karu: angka per karu di `karus` (urut pilihan), angka utama = gabungan karu terpilih
+        $d = $this->actingAs($admin)->getJson("/dashboard/kpi?type=individu&month=2026-11&range=3&user_ids[]={$other->id}&user_ids[]={$syarif->id}")->assertOk()->json();
+        $this->assertEquals([[$other->id, 'Purwadi', 9000.0], [$syarif->id, 'Syarif', 75.0]],
+            array_map(fn ($k) => [$k['id'], $k['name'], $k['current']['productivity']], $d['karus']));
+        $this->assertSame(['2026-09', '2026-10', '2026-11'], array_column($d['karus'][1]['trend'], 'month'));
+        $this->assertSame([9600, 3], [$d['current']['output'], $d['current']['rows']]);
+
+        $this->actingAs($admin)->getJson('/dashboard/kpi?type=individu&month=2026-11')->assertStatus(422)->assertJsonValidationErrors('user_ids');
+        $this->actingAs($admin)->getJson("/dashboard/kpi?type=individu&month=2026-11&user_ids[]={$admin->id}")->assertStatus(422);
         $this->actingAs($admin)->getJson('/dashboard/kpi?type=dept&month=11-2026')->assertStatus(422);
         $this->actingAs($syarif)->getJson('/dashboard/kpi?type=dept&month=2026-11')->assertForbidden();
     }

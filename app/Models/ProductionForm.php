@@ -47,6 +47,33 @@ class ProductionForm extends Model
         return $this->belongsTo(User::class, 'updated_by')->withTrashed();
     }
 
+    /**
+     * Qty planning satu hari: PRO yang sama jalan beberapa kali di mesin yang sama (beda shift / beberapa baris) hanya
+     * diambil qty planning yang pertama diisi, bukan dijumlah. PRO di mesin lain dan baris tanpa No. PRO dihitung masing-masing.
+     *
+     * @param  iterable<object>  $rows  baris urut jalannya (shift lalu urutan baris), punya order_no, machine_id & planned_qty
+     */
+    public static function plannedQtyOncePerPro(iterable $rows): int
+    {
+        $seen = [];
+        $total = 0;
+        foreach ($rows as $r) {
+            if ($r->planned_qty === null) {
+                continue;
+            }
+            if ($r->order_no !== null && $r->order_no !== '') {
+                $key = $r->machine_id.'|'.$r->order_no;
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+            }
+            $total += (int) $r->planned_qty;
+        }
+
+        return $total;
+    }
+
     /** Kolom DT berwarna & filter DT: label dari level hijau / kuning / merah. */
     public const DT_LEVELS = ['good' => 'Hijau', 'warn' => 'Kuning', 'crit' => 'Merah'];
 
@@ -116,7 +143,7 @@ class ProductionForm extends Model
     /** Isi form dalam bentuk datar untuk membandingkan sebelum / sesudah edit. */
     public function snapshot(): array
     {
-        $this->load(['area', 'items.machine', 'items.problems.option', 'items.attachments']);
+        $this->load(['area', 'items.machine', 'items.problems.option', 'items.problems.attachments', 'items.attachments']);
         $out = [
             'Tanggal' => $this->form_date->format('d/m/Y'),
             'Shift' => $this->shift,
@@ -145,6 +172,10 @@ class ProductionForm extends Model
             foreach ($it->problems as $j => $pr) {
                 $out[$p.'problem '.($j + 1)] = (['setup' => 'Set Up', 'bongkar' => 'Bongkar'][$pr->kind] ?? 'DT').': '
                     .FormOption::display($pr->option, $pr->other_text).' · '.($pr->minutes ?? 0).' mnt';
+                if ($pr->hasFollowUp()) {
+                    $out[$p.'problem '.($j + 1).' tindak lanjut'] = 'Root cause: '.$pr->root_cause.' · Tindakan: '.$pr->corrective_action
+                        .' · PIC: '.$pr->pic.' · Status: '.$pr->statusLabel().' · Foto: '.$pr->attachments->count();
+                }
             }
         }
 

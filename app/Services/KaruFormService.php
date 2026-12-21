@@ -14,6 +14,7 @@ use App\Models\PackingForm;
 use App\Models\PackingVerification;
 use App\Models\PackingVerificationItem;
 use App\Models\ProductionForm;
+use App\Models\ProductionFormProblem;
 use App\Models\ProductionSchedule;
 use App\Models\RepairReport;
 use App\Models\ScheduleProStatus;
@@ -33,6 +34,35 @@ class KaruFormService
     public const PIPE_REQUIRED = 'Pengecekan visual pipa wajib dicentang.';
 
     public const PIPE_PHOTO_REQUIRED = 'Foto visual pipa wajib diambil langsung dengan kamera.';
+
+    /**
+     * Filter nama karu di halaman harian Verifikasi Packing / Repair: cocok sebagian (tanpa beda huruf besar-kecil)
+     * dengan nama karu pengisi atau karu yang digantikan.
+     *
+     * @template T of Model
+     *
+     * @param  Collection<int, T>  $forms  form yang sudah memuat relasi user & substituteFor
+     * @return Collection<int, T>
+     */
+    public static function filterByKaru(Collection $forms, string $karu): Collection
+    {
+        $needle = mb_strtolower(trim($karu));
+
+        return $needle === '' ? $forms : $forms->filter(
+            fn (Model $f) => str_contains(mb_strtolower($f->user?->name.' '.$f->substituteFor?->name), $needle)
+        )->values();
+    }
+
+    /**
+     * Nama karu yang mengisi form pada hari itu (pilihan cepat di tombol filter).
+     *
+     * @param  Collection<int, Model>  $forms
+     * @return list<string>
+     */
+    public static function karuNames(Collection $forms): array
+    {
+        return $forms->map(fn (Model $f) => $f->user?->name)->filter()->unique()->sort()->values()->all();
+    }
 
     public static function canEdit(User $user, Model $form): bool
     {
@@ -61,15 +91,16 @@ class KaruFormService
     /** Opsi dropdown & master data untuk halaman form (dikirim ke Alpine). */
     public function formConfig(): array
     {
-        $opts = FormOption::where('is_active', true)->orderBy('sort')->get(['id', 'group', 'machine_type', 'label']);
+        $opts = FormOption::where('is_active', true)->orderBy('sort')->get(['id', 'group', 'machine_type', 'dt_type', 'label']);
 
         return [
             // mesin Packing / Repair (M&P, REP) dipilih di formnya sendiri, tidak di Form Rekapan / Daily Supervisor
             'machines' => Machine::where('is_active', true)->whereNotIn('type', Machine::processTypes())->orderBy('code')->get(['id', 'code', 'area_id'])
                 ->map(fn ($m) => ['id' => $m->id, 'code' => $m->code, 'area_id' => $m->area_id, 'type' => Machine::formType($m->code)])->values(),
             'machineTypes' => collect(config('production.machine_types'))->map(fn ($d, $k) => ['key' => $k, 'label' => $d['label']])->values(),
-            'options' => $opts->groupBy('group')->map(fn ($g) => $g->map(fn ($o) => ['id' => $o->id, 'type' => $o->machine_type, 'label' => $o->label])->values()),
+            'options' => $opts->groupBy('group')->map(fn ($g) => $g->map(fn ($o) => ['id' => $o->id, 'type' => $o->machine_type, 'dt_type' => $o->dt_type, 'label' => $o->label])->values()),
             'customers' => Customer::pickList(),
+            'followUpMinutes' => self::followUpMinutes(),
             'visualPipeId' => FormOption::visualPipeId(),
             'jigSizeIds' => FormOption::jigSizeIds(),
             'noJigId' => FormOption::noJigId(),
@@ -79,6 +110,25 @@ class KaruFormService
 
     /** Batas wajar act output (pcs/jam) hasil hitungan. */
     public const MAX_ACT_OUTPUT = 100000;
+
+    /** Status tindak lanjut downtime panjang (kolom production_form_problems.status). */
+    public const FOLLOW_UP_STATUSES = ['open' => 'OPEN', 'close' => 'CLOSE'];
+
+    /** Downtime (DT) selama menit ini atau lebih wajib diisi root cause, tindakan perbaikan, PIC & status. */
+    public static function followUpMinutes(): int
+    {
+        return (int) config('production.downtime_follow_up_minutes', 30);
+    }
+
+    /**
+     * Problem ini wajib tindak lanjut: Downtime (bukan Set Up / Bongkar) dengan menit >= followUpMinutes().
+     *
+     * @param  array<string, mixed>  $problem
+     */
+    public static function needsFollowUp(array $problem): bool
+    {
+        return ($problem['kind'] ?? null) === 'dt' && (int) ($problem['minutes'] ?? 0) >= self::followUpMinutes();
+    }
 
     // ------------------------------------------------------------------ Form Produksi
 
@@ -125,19 +175,28 @@ class KaruFormService
             'items.*.problems.*.option_id' => 'nullable|integer|exists:form_options,id',
             'items.*.problems.*.other_text' => 'nullable|string|max:150',
             'items.*.problems.*.minutes' => 'required|integer|min:0|max:1440',
+            'items.*.problems.*.root_cause' => 'nullable|string|max:500',
+            'items.*.problems.*.corrective_action' => 'nullable|string|max:500',
+            'items.*.problems.*.pic' => 'nullable|string|max:100',
+            'items.*.problems.*.status' => ['nullable', Rule::in(array_keys(self::FOLLOW_UP_STATUSES))],
+            'items.*.problems.*.attachments' => 'nullable|array|max:5',
+            'items.*.problems.*.attachments.*' => 'integer',
             'items.*.attachments' => 'nullable|array|max:20',
             'items.*.attachments.*' => 'integer',
         ], $this->messages(), $this->attributes());
 
         // jenis mesin dari data mesin (Laser / EXS / lainnya), bukan dari isian, supaya pilihan DT & laporan per jenis mesin benar
-        $machines = Machine::whereIn('id', collect($d['items'])->pluck('machine_id'))->get(['id', 'code', 'area_id'])->keyBy('id');
+        $machines = Machine::whereIn('id', collect($d['items'])->pluck('machine_id'))->get(['id', 'code', 'type', 'area_id'])->keyBy('id');
         foreach ($d['items'] as $i => $it) {
             $d['items'][$i]['machine_type'] = Machine::formType($machines[$it['machine_id']]->code);
         }
 
-        // aturan lanjutan: "Lainnya" wajib diketik; opsi harus sesuai jenis (Set Up / DT & jenis mesin)
+        // aturan lanjutan: "Lainnya" wajib diketik; opsi harus sesuai jenis (Set Up / DT & jenis mesin).
+        // Pilihan yang sudah tersimpan di form ini tetap boleh (mis. form Laser lama yang memakai pilihan DT umum).
         $valid = FormOption::get(['id', 'group', 'machine_type'])->keyBy('id');
-        $errors = $this->duplicateProductionErrors($d, $form, $machines) + $this->closedProErrors($d, $form)
+        $savedOptions = $form ? ProductionFormProblem::whereIn('production_form_item_id', $form->items()->select('id'))
+            ->whereNotNull('form_option_id')->distinct()->pluck('form_option_id')->flip() : collect();
+        $errors = $this->duplicateProductionErrors($d, $form, $machines) + $this->closedProErrors($d, $form) + $this->oneMachinePerProErrors($d, $form, $machines)
             + $this->areaMachineErrors($d['items'], 'items', $machines, $d['area_id'] ?? null, $form ? $form->items()->pluck('machine_id')->all() : []);
         foreach ($d['items'] as $i => $it) {
             if (($it['cutting_minutes'] ?? 0) > ($it['working_minutes'] ?? PHP_INT_MAX)) {
@@ -163,12 +222,20 @@ class KaruFormService
                 if (! $opt && blank($p['other_text'] ?? null)) {
                     $errors["items.$i.problems.$j.option_id"] = 'Pilih keterangan atau isi "Lainnya".';
                 }
-                if ($opt && ($opt->group !== $p['kind'] || ($opt->machine_type && $opt->machine_type !== $it['machine_type']))) {
+                if ($opt && ($opt->group !== $p['kind'] || (! $opt->fitsMachineType($it['machine_type']) && ! $savedOptions->has($opt->id)))) {
                     $errors["items.$i.problems.$j.option_id"] = 'Keterangan tidak sesuai jenis problem / jenis mesin.';
+                }
+                if (self::needsFollowUp($p)) {
+                    foreach (['root_cause' => 'Problem / root cause', 'corrective_action' => 'Tindakan perbaikan', 'pic' => 'PIC', 'status' => 'Status'] as $field => $label) {
+                        if (blank($p[$field] ?? null)) {
+                            $errors["items.$i.problems.$j.$field"] = "$label wajib diisi untuk downtime ".self::followUpMinutes().' menit ke atas.';
+                        }
+                    }
                 }
             }
         }
         $this->ensureAttachments($request, $d['items'], $form, $errors);
+        $this->ensureProblemAttachments($request, $d['items'], $form, $errors);
         if ($errors) {
             throw ValidationException::withMessages($errors);
         }
@@ -185,11 +252,16 @@ class KaruFormService
             $isNew = ! $form->exists;
             $form->save();
 
-            $released = $this->detachOld($form->items()->pluck('id'), 'production_item');
+            $manualFlags = $this->proManualFlags($d['items'], $form);
+            $released = [
+                ...$this->detachOld($form->items()->pluck('id'), 'production_item'),
+                ...$this->detachOld(ProductionFormProblem::whereIn('production_form_item_id', $form->items()->select('id'))->pluck('id'), 'production_problem'),
+            ];
             $form->items()->delete();
             foreach (array_values($d['items']) as $i => $it) {
                 $item = $form->items()->create([
                     'machine_id' => $it['machine_id'], 'machine_type' => $it['machine_type'], 'order_no' => $it['order_no'] ?? null,
+                    'pro_manual' => $manualFlags[$it['machine_id'].'|'.trim((string) ($it['order_no'] ?? ''))] ?? null,
                     'dimension' => $it['dimension'] ?? null,
                     'planned_start' => $it['planned_start'] ?? null, 'planned_qty' => $it['planned_qty'] ?? null,
                     'working_minutes' => $it['working_minutes'] ?? null, 'cutting_minutes' => $it['cutting_minutes'] ?? null,
@@ -200,10 +272,17 @@ class KaruFormService
                     'note' => $it['note'] ?? null, 'sort' => $i,
                 ]);
                 foreach ($it['problems'] ?? [] as $p) {
-                    $item->problems()->create([
+                    // root cause dkk. hanya disimpan untuk downtime panjang; foto ikut dibuang bila menitnya diturunkan
+                    $followUp = self::needsFollowUp($p);
+                    $problem = $item->problems()->create([
                         'kind' => $p['kind'], 'form_option_id' => $p['option_id'] ?? null,
                         'other_text' => empty($p['option_id']) ? ($p['other_text'] ?? null) : null, 'minutes' => $p['minutes'] ?? null,
+                        'root_cause' => $followUp ? trim($p['root_cause']) : null,
+                        'corrective_action' => $followUp ? trim($p['corrective_action']) : null,
+                        'pic' => $followUp ? trim($p['pic']) : null,
+                        'status' => $followUp ? $p['status'] : null,
                     ]);
+                    $this->attach($followUp ? ($p['attachments'] ?? []) : [], 'production_problem', $problem->id);
                 }
                 $this->attach($it['attachments'] ?? [], 'production_item', $item->id);
             }
@@ -214,6 +293,27 @@ class KaruFormService
 
             return $form;
         });
+    }
+
+    /**
+     * Tanda PRO manual per baris (kunci "mesin|PRO"): true bila PRO tidak ada di Jadwal Produksi (diketik sendiri oleh karu).
+     * Baris lama dengan mesin & PRO yang sama tetap memakai tanda sebelumnya, supaya PRO yang dulu diketik manual
+     * tidak hilang tandanya saat form diedit setelah jadwal menyusul diimport.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @return array<string, ?bool>
+     */
+    private function proManualFlags(array $items, ProductionForm $form): array
+    {
+        $keys = collect($items)->mapWithKeys(fn ($it) => [$it['machine_id'].'|'.trim((string) ($it['order_no'] ?? '')) => trim((string) ($it['order_no'] ?? ''))]);
+        $previous = $form->exists
+            ? $form->items()->get(['machine_id', 'order_no', 'pro_manual'])->mapWithKeys(fn ($r) => [$r->machine_id.'|'.$r->order_no => $r->pro_manual])
+            : collect();
+        $scheduled = ProductionSchedule::whereIn('order_no', $keys->filter()->unique()->values())->distinct()->pluck('order_no')
+            ->map(fn ($o) => (string) $o)->flip();
+
+        return $keys->map(fn ($pro, $key) => $pro === '' ? null
+            : ($previous->has($key) ? $previous[$key] : ! $scheduled->has($pro)))->all();
     }
 
     /**
@@ -236,6 +336,67 @@ class KaruFormService
                     $errors["items.{$line['i']}.order_no"] = "PRO $pro sudah ".(ScheduleProStatus::CLOSED[$closed[$pro]] ?? 'ditutup').'. Minta supervisor buka lagi status PRO-nya bila memang masih produksi.';
                 }
             }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * 1 PRO hanya dikerjakan di 1 mesin per hari: PRO yang sama tidak boleh di mesin lain dalam form ini, di form rekapan lain
+     * tanggal yang sama, atau berbeda dengan mesin di schedule tanggal itu. Kecuali mesin yang boleh berbagi PRO
+     * (Machine::canShareOrder, mis. CUTC-522 & CUTC-525 atau 2 mesin Swaging). Baris lama yang mesin & PRO-nya tidak diubah
+     * tidak diperiksa ulang, supaya form lama tetap bisa diedit.
+     *
+     * @param  array<string, mixed>  $d
+     * @param  Collection<int, Machine>  $machines
+     * @return array<string, string>
+     */
+    private function oneMachinePerProErrors(array $d, ?ProductionForm $form, Collection $machines): array
+    {
+        $previous = $form ? $form->items()->get(['machine_id', 'order_no'])->map(fn ($r) => $r->machine_id.'|'.$r->order_no)->flip() : collect();
+        $items = collect($d['items'])->map(fn ($it, $i) => ['i' => $i, 'machine_id' => (int) $it['machine_id'], 'pro' => trim((string) $it['order_no'])]);
+        $checked = $items->reject(fn ($r) => $previous->has($r['machine_id'].'|'.$r['pro']));
+        if ($checked->isEmpty()) {
+            return [];
+        }
+        $pros = $checked->pluck('pro')->unique()->values();
+        $date = Carbon::parse($d['form_date'])->toDateString();
+        $others = DB::table('production_form_items as i')
+            ->join('production_forms as f', 'f.id', '=', 'i.production_form_id')
+            ->join('machines as m', 'm.id', '=', 'i.machine_id')
+            ->leftJoin('users as u', 'u.id', '=', 'f.user_id')
+            ->whereNull('f.deleted_at')->whereDate('f.form_date', $date)
+            ->when($form?->exists, fn ($q) => $q->where('f.id', '!=', $form->id))
+            ->whereIn('i.order_no', $pros)
+            ->orderBy('f.shift')->get(['i.order_no', 'i.machine_id', 'm.code', 'm.type', 'f.shift', 'u.name']);
+        $scheduled = ProductionSchedule::with('machine:id,code,type')->whereDate('schedule_date', $date)->whereIn('order_no', $pros)
+            ->whereNotNull('machine_id')->get(['order_no', 'machine_id'])->groupBy('order_no');
+
+        $errors = [];
+        foreach ($checked as $r) {
+            $pro = $r['pro'];
+            $here = $machines[$r['machine_id']]->code;
+            $inForm = $items->first(fn ($o) => $o['pro'] === $pro && $o['machine_id'] !== $r['machine_id']);
+            $other = $others->first(fn ($o) => (string) $o->order_no === $pro && (int) $o->machine_id !== $r['machine_id']);
+            $plan = $scheduled[$pro] ?? collect();
+            // semua mesin yang memakai PRO ini hari itu (form ini + form lain); boleh bila kelompok mesinnya boleh berbagi PRO
+            $used = $items->where('pro', $pro)->map(fn ($o) => $machines[$o['machine_id']])
+                ->concat($others->filter(fn ($o) => (string) $o->order_no === $pro));
+            $shared = Machine::canShareOrder($used);
+            if ($inForm && ! $shared) {
+                $there = $machines[$inForm['machine_id']]->code;
+                $message = "PRO $pro sudah dipakai di mesin $there pada form ini. 1 PRO hanya boleh di 1 mesin (".config('production.shared_pro_machines.note')."), pilih mesin $there atau cek lagi No. PRO-nya.";
+            } elseif ($other && ! $shared) {
+                $message = "PRO $pro hari ini sudah diinput di mesin {$other->code} (shift {$other->shift}".($other->name ? ", {$other->name}" : '').'). '
+                    .'1 PRO hanya boleh di 1 mesin per hari ('.config('production.shared_pro_machines.note')."), pilih mesin {$other->code} atau cek lagi No. PRO-nya.";
+            } elseif ($plan->isNotEmpty() && ! $plan->contains('machine_id', $r['machine_id'])
+                && ! ($plan->every(fn ($s) => $s->machine) && Machine::canShareOrder($plan->pluck('machine')->push($machines[$r['machine_id']])))) {
+                $message = "Di schedule hari ini PRO $pro ada di mesin ".$plan->map(fn ($s) => $s->machine->code)->unique()->join(', ')
+                    .", bukan $here. Pilih mesin sesuai schedule. Bila mesinnya memang pindah, minta admin ubah schedule dulu.";
+            } else {
+                continue;
+            }
+            $errors["items.{$r['i']}.machine_id"] = $message;
         }
 
         return $errors;
@@ -1024,6 +1185,9 @@ class KaruFormService
             if ($type) {
                 $this->purgeAttached($type, $ids);
             }
+            if ($form instanceof ProductionForm) {
+                $this->purgeAttached('production_problem', ProductionFormProblem::whereIn('production_form_item_id', $ids)->pluck('id')->all());
+            }
             $form->forceFill(['deleted_by' => $request->user()->id])->saveQuietly();
             $form->delete();
             ActivityLog::record('delete', $form, ActivityLog::summaryPairs(['Keterangan' => 'Data tetap disimpan dan ditandai terhapus', 'Isi terakhir' => count($form->snapshot()).' kolom']));
@@ -1186,6 +1350,28 @@ class KaruFormService
         })->count();
         if ($ok !== $ids->count()) {
             $errors[$key] = 'Sebagian foto tidak valid. Muat ulang halaman lalu unggah ulang fotonya.';
+        }
+    }
+
+    /**
+     * Foto downtime panjang (per problem): baru diunggah pengguna ini atau sudah menempel di problem form yang sama.
+     *
+     * @param  array<int, array<string, mixed>>  $items
+     * @param  array<string, string>  $errors
+     */
+    private function ensureProblemAttachments(Request $request, array $items, ?ProductionForm $form, array &$errors): void
+    {
+        $ids = collect($items)->flatMap(fn ($it) => collect($it['problems'] ?? [])->flatMap(fn ($p) => $p['attachments'] ?? []))->filter()->unique();
+        if ($ids->isEmpty()) {
+            return;
+        }
+        $ownProblemIds = $form ? ProductionFormProblem::whereIn('production_form_item_id', $form->items()->select('id'))->pluck('id') : collect();
+        $ok = Attachment::whereIn('id', $ids)->where(function ($q) use ($request, $ownProblemIds) {
+            $q->where(fn ($w) => $w->whereNull('attachable_id')->where('user_id', $request->user()->id))
+                ->orWhere(fn ($w) => $w->where('attachable_type', 'production_problem')->whereIn('attachable_id', $ownProblemIds));
+        })->count();
+        if ($ok !== $ids->count()) {
+            $errors['items'] = 'Sebagian foto downtime tidak valid. Muat ulang halaman lalu unggah ulang fotonya.';
         }
     }
 

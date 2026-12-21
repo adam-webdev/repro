@@ -14,6 +14,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use PhpOffice\PhpSpreadsheet\IOFactory;
@@ -33,10 +34,10 @@ class ScheduleController extends Controller
     public function index(Request $request): View
     {
         [$from, $to, $base, $filtered] = $this->filteredQuery($request);
-        $totals = (clone $filtered)->toBase()->selectRaw('COUNT(*) as row_count, COUNT(DISTINCT order_no) as pro_count, COALESCE(SUM(planned_qty), 0) as total_plan,
+        $totals = (clone $filtered)->toBase()->selectRaw('COUNT(*) as row_count, COUNT(DISTINCT order_no) as pro_count, COALESCE(SUM(COALESCE(daily_planned_qty, planned_qty)), 0) as total_plan,
             COUNT(DISTINCT customer_id) as customer_count, COUNT(DISTINCT machine_id) as machine_count')->first();
         $topCustomer = (clone $filtered)->toBase()->whereNotNull('customer_id')->groupBy('customer_id')
-            ->selectRaw('customer_id, SUM(planned_qty) as plan')->orderByDesc('plan')->first();
+            ->selectRaw('customer_id, SUM(COALESCE(daily_planned_qty, planned_qty)) as plan')->orderByDesc('plan')->first();
         $summary = [
             'rows' => (int) $totals->row_count, 'pros' => (int) $totals->pro_count, 'plan' => (int) $totals->total_plan,
             'customers' => (int) $totals->customer_count, 'machines' => (int) $totals->machine_count,
@@ -57,6 +58,7 @@ class ScheduleController extends Controller
         return view('schedules.index', [
             'schedules' => $schedules,
             'progress' => $this->service->progress($schedules->getCollection()),
+            'dailyPlans' => $this->service->dailyPlans($schedules->getCollection()),
             'summary' => $summary,
             'from' => $from,
             'to' => $to,
@@ -72,7 +74,9 @@ class ScheduleController extends Controller
     {
         $request->validate(['file' => 'required|file|extensions:xlsx,xlsm|max:51200'], [
             'file.required' => 'Pilih file Excel schedule terlebih dahulu.',
-            'file.extensions' => 'File harus berformat .xlsx atau .xlsm',
+            'file.extensions' => $request->file('file')?->getClientOriginalExtension() === 'xlsb'
+                ? 'File .xlsb (Excel Binary) belum bisa dibaca. Buka di Excel, lalu File › Save As › pilih Excel Workbook (.xlsx) atau Excel Macro-Enabled Workbook (.xlsm), lalu import file itu.'
+                : 'File harus berformat .xlsx atau .xlsm',
             'file.max' => 'Ukuran file maksimal 50 MB',
         ]);
         $file = $request->file('file');
@@ -122,8 +126,9 @@ class ScheduleController extends Controller
         if ($reason = $this->service->lockReason($schedule)) {
             return $this->backToList($request, $reason, 'error');
         }
-        if ($this->service->isPast($schedule)) {
-            return $this->backToList($request, 'Schedule tanggal '.$schedule->schedule_date->format('d/m/Y').' sudah lewat dan tidak bisa dihapus.', 'error');
+        // tanggal lalu: boleh dihapus hanya bila belum ada hasil produksi untuk PRO, mesin & tanggal itu (mis. baris salah input PPIC)
+        if ($this->service->isPast($schedule) && $this->service->hasOutput($schedule)) {
+            return $this->backToList($request, 'Schedule tanggal '.$schedule->schedule_date->format('d/m/Y').' sudah ada hasil produksinya dan tidak bisa dihapus. Pakai Cancel / Selesai bila PRO-nya dihentikan.', 'error');
         }
         $schedule->delete();
 
@@ -228,8 +233,11 @@ class ScheduleController extends Controller
             'diameter_mm' => $s->diameter_mm, 'thickness_mm' => $dec($s->thickness_mm), 'length_mm' => $dec($s->length_mm),
             'start_at' => $s->start_at?->format('Y-m-d\TH:i'), 'finish_at' => $s->finish_at?->format('Y-m-d\TH:i'),
             'std_per_hour' => $s->std_per_hour, 'material_lt' => $s->material_lt, 'planned_qty' => $s->planned_qty,
+            'daily_planned_qty' => $s->daily_planned_qty,
             'planned_kg' => $dec($s->planned_kg), 'setup_time' => $dec($s->setup_time), 'work_time' => $dec($s->work_time),
             'remarks' => $s->remarks, 'total_hours' => $dec($s->total_hours),
+            'ppic_status' => $s->ppic_status ?? '', 'size_code' => $s->size_code, 'running_hours' => $dec($s->running_hours),
+            'start_hour' => $dec($s->start_hour), 'stop_hour' => $dec($s->stop_hour),
         ];
     }
 
@@ -260,11 +268,17 @@ class ScheduleController extends Controller
             'std_per_hour' => 'nullable|integer|min:0|max:1000000',
             'material_lt' => 'nullable|string|max:60',
             'planned_qty' => 'nullable|integer|min:0|max:10000000',
+            'daily_planned_qty' => 'nullable|integer|min:0|max:10000000',
             'planned_kg' => 'nullable|numeric|min:0|max:9999999999',
             'setup_time' => 'nullable|numeric|min:0|max:99999999',
             'work_time' => 'nullable|numeric|min:0|max:99999999',
             'remarks' => 'nullable|string|max:191',
             'total_hours' => 'nullable|numeric|min:0|max:99999999',
+            'ppic_status' => ['nullable', Rule::in(ProductionSchedule::PPIC_STATUSES)],
+            'size_code' => 'nullable|string|max:30',
+            'running_hours' => 'nullable|numeric|min:0|max:99999999',
+            'start_hour' => 'nullable|numeric|min:0|max:99999999',
+            'stop_hour' => 'nullable|numeric|min:0|max:99999999',
         ], [
             'order_no.regex' => 'No. PRO hanya boleh berisi angka.',
             'customer.regex' => 'Nama customer hanya boleh berisi huruf, angka, spasi, dan tanda & . , ( ) / -',
@@ -275,18 +289,20 @@ class ScheduleController extends Controller
         ], [
             'schedule_date' => 'Tanggal', 'machine_id' => 'Mesin', 'order_no' => 'No. PRO', 'material_code' => 'Kode material',
             'diameter_mm' => 'D', 'thickness_mm' => 'T', 'length_mm' => 'L', 'start_at' => 'Start', 'finish_at' => 'Finish',
-            'std_per_hour' => 'Pcs / jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning pcs',
+            'std_per_hour' => 'Pcs / jam', 'material_lt' => 'Bahan LT', 'planned_qty' => 'Planning pcs', 'daily_planned_qty' => 'Qty planning hari',
             'planned_kg' => 'Planning kg', 'setup_time' => 'Set up', 'work_time' => 'Jam kerja', 'remarks' => 'Remarks', 'total_hours' => 'Total jam',
+            'ppic_status' => 'Status PPIC', 'size_code' => 'Ukuran', 'running_hours' => 'Running (jam)', 'start_hour' => 'Start (jam ke-)', 'stop_hour' => 'Stop (jam ke-)',
         ]);
         // PRO yang sudah Selesai / Cancel tidak bisa ditambahkan / dipindah ke baris lain
         if (filled($d['order_no'] ?? null) && $d['order_no'] !== $schedule?->order_no
             && ($status = ScheduleProStatus::where('order_no', $d['order_no'])->value('status'))) {
             throw ValidationException::withMessages(['order_no' => 'PRO '.$d['order_no'].' sudah '.ucfirst($status).'. Buka lagi status PRO-nya dulu bila memang perlu dijadwalkan.']);
         }
+        $this->ensureOneMachinePerPro($d, $schedule);
         $d['diameter_mm'] = ProductionSchedule::normalizeDiameter($d['diameter_mm'] ?? null) ?: null;
         $name = Customer::normalizeName($d['customer'] ?? null);
         unset($d['customer']);
-        foreach (['material_code', 'ps', 'spec', 'material_lt', 'remarks'] as $k) {
+        foreach (['material_code', 'ps', 'spec', 'material_lt', 'remarks', 'size_code'] as $k) {
             $d[$k] = filled($d[$k] ?? null) ? strip_tags(trim($d[$k])) : null;
         }
 
@@ -294,6 +310,39 @@ class ScheduleController extends Controller
             'customer_id' => $name ? Customer::firstOrCreate(['name' => $name])->id : null,
             'area_id' => filled($d['machine_id'] ?? null) ? Machine::whereKey($d['machine_id'])->value('area_id') : null,
         ];
+    }
+
+    /**
+     * 1 PRO hanya di 1 mesin per hari: tolak baris baru / editan yang membuat PRO yang sama muncul dua kali pada tanggal itu,
+     * kecuali mesinnya boleh berbagi PRO (Machine::canShareOrder, mis. CUTC-522 & CUTC-525). Baris lama yang PRO, mesin & tanggalnya tidak diubah tidak diperiksa ulang.
+     *
+     * @param  array<string, mixed>  $d
+     */
+    private function ensureOneMachinePerPro(array $d, ?ProductionSchedule $schedule): void
+    {
+        $pro = $d['order_no'] ?? null;
+        $machineId = filled($d['machine_id'] ?? null) ? (int) $d['machine_id'] : null;
+        if (blank($pro) || ($schedule && $schedule->order_no === $pro && $schedule->machine_id === $machineId
+            && $schedule->schedule_date->toDateString() === $d['schedule_date'])) {
+            return;
+        }
+        $same = ProductionSchedule::with('machine:id,code,type')->whereDate('schedule_date', $d['schedule_date'])->where('order_no', $pro)
+            ->when($schedule, fn ($q) => $q->whereKeyNot($schedule->id))->get();
+        if ($same->isEmpty()) {
+            return;
+        }
+        $machine = $machineId ? Machine::find($machineId, ['id', 'code', 'type']) : null;
+        if ($machine && ! $same->contains('machine_id', $machineId) && $same->every(fn ($s) => $s->machine)
+            && Machine::canShareOrder($same->pluck('machine')->push($machine))) {
+            return;
+        }
+        $day = Carbon::parse($d['schedule_date'])->format('d/m/Y');
+        $message = $machineId && $same->contains('machine_id', $machineId)
+            ? "PRO $pro di mesin ".$same->firstWhere('machine_id', $machineId)->machine->code." tanggal $day sudah ada di schedule. Edit baris yang sudah ada saja, jangan ditambah lagi."
+            : "PRO $pro tanggal $day sudah dijadwalkan di mesin ".($same->map(fn ($s) => $s->machine?->code)->filter()->unique()->join(', ') ?: '(mesin belum diisi)')
+                .'. 1 PRO hanya boleh di 1 mesin per hari ('.config('production.shared_pro_machines.note').'). Bila mesinnya mau dipindah, edit baris yang sudah ada.';
+
+        throw ValidationException::withMessages(['order_no' => $message]);
     }
 
     /** Kembali ke daftar dengan filter yang sedang dipakai; $type success / error. */

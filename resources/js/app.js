@@ -33,6 +33,17 @@ const SERIES = {
 };
 const CRITICAL = '#d03b3b';
 const OTHER_GRAY = { light: '#b5b3ad', dark: '#5e5d59' };
+/* Warna grafik Performance Mesin, disamakan dengan file Excel GRF PERFORMANCE REPRO (mode gelap: biru tua & hitam dibuat terang supaya tetap terbaca). */
+const GRF_COLORS = {
+    light: { pc: '#002060', kg: '#FFC000', ct: '#4472C4', su: '#00B0F0', dt: '#FF0000', hours: '#4472C4', kgpc: '#ED7D31', pcjam: '#000000' },
+    dark: { pc: '#3d7cf0', kg: '#FFC000', ct: '#9bb8f0', su: '#00B0F0', dt: '#FF3b3b', hours: '#9bb8f0', kgpc: '#ED7D31', pcjam: '#f0efec' },
+};
+const grfColors = () => (isDark() ? GRF_COLORS.dark : GRF_COLORS.light);
+/* Warna bulan grafik Total jam downtime tertinggi, sama dengan grafik Excel (Jul, Agu, Sep, Okt, Nov), lalu lanjut bila rentang > 5 bulan. */
+const DT_TOP_MONTH_COLORS = {
+    light: ['#84A7D1', '#DED9C3', '#0F1F38', '#A592BE', '#82C5D6', '#E9A15B', '#9BBB59', '#C0504D', '#F2C14E', '#4F81BD', '#8064A2', '#4BACC6'],
+    dark: ['#84A7D1', '#DED9C3', '#5b7fc0', '#A592BE', '#82C5D6', '#E9A15B', '#9BBB59', '#C0504D', '#F2C14E', '#4F81BD', '#8064A2', '#4BACC6'],
+};
 
 function theme() {
     const d = isDark();
@@ -156,12 +167,17 @@ Alpine.data('dashboard', (cfg) => ({
     d: null,
     loading: false,
     preset: '30d',
-    // halaman Quality: hasil produksi langsung dalam persen & performa mesin urut reject terbesar
-    prodMode: cfg.page === 'quality' ? 'pct' : 'stack',
+    prodMode: 'stack',
     charts: {},
-    sort: cfg.page === 'quality' ? { key: 'reject_pct', dir: -1 } : { key: 'ok', dir: -1 },
+    full: null, // id grafik yang sedang dibuka layar penuh
+    // urutan tabel per mesin: prod = Produktivitas (hasil baik terbesar), qual = Kualitas (reject % terbesar)
+    sorts: { prod: { key: 'ok', dir: -1 }, qual: { key: 'reject_pct', dir: -1 } },
     // tabel Evaluasi Set Up & Downtime (halaman Downtime)
     ev: { cat: '', q: '', sort: 'hours', dir: -1 },
+    // Planned vs Unplanned DT: jenis mesin milik grafik ('' = ikut filter utama)
+    tp: { process: '', data: null, reqId: 0 },
+    // Total jam downtime tertinggi per jenis mesin & rentang bulan (filter sendiri)
+    tt: { process: Object.keys(cfg.perfProcesses || {})[0] || '', from: '', to: '', data: null, reqId: 0 },
     evalCols: [
         { key: 'hours', label: 'Jam' }, { key: 'occurrences', label: 'Kejadian' },
         { key: 'avg_minutes', label: 'Rata-rata' }, { key: 'share', label: '% kelompok' },
@@ -169,9 +185,11 @@ Alpine.data('dashboard', (cfg) => ({
     reqId: 0,
     dt: { open: false, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'trend', data: null, reqId: 0 },
     // rincian di bawah grafik Cutting time per mesin: selalu tampil (semua mesin terfilter, atau satu mesin yang diklik)
-    dm: { open: false, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'machine', data: null, reqId: 0 },
+    // isinya panjang: disembunyikan dulu (collapsed), terbuka sendiri saat batang mesin diklik
+    dm: { open: false, collapsed: true, loading: false, key: '', name: '', color: '', bucket: null, reason: null, machine: null, anchor: 'machine', data: null, reqId: 0 },
     // KPI Repro (KPI Dept dari data import, KPI Individu dari Form Rekapan karu)
-    kp: { type: 'dept', area_id: '', user_id: '', month: (cfg.maxDate || '').slice(0, 7), data: null, loading: false, error: '', reqId: 0 },
+    kp: { type: 'dept', area_id: '', user_ids: [], month: (cfg.maxDate || '').slice(0, 7), range: 6, metric: 'prod', data: null, loading: false, error: '', reqId: 0 },
+    kpiRanges: [1, 3, 6, 9, 12],
     // filter area & mesin milik grafik Hasil produksi / Yield (di luar filter utama)
     cf: { production: { area_id: '', machine_id: '' }, yield: { area_id: '', machine_id: '' } },
     cdata: { production: null, yield: null },
@@ -184,22 +202,26 @@ Alpine.data('dashboard', (cfg) => ({
         { key: '90d', label: '3 bulan' },
         { key: 'all', label: 'Semua' },
     ],
-    // kolom tabel per mesin: Production = produktivitas, Quality = kualitas
-    machineCols: cfg.page === 'quality' ? [
-        { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'total', label: 'Total (pcs)', num: true },
-        { key: 'nc', label: 'NC (pcs)', num: true }, { key: 'nc_pct', label: 'NC %', num: true },
-        { key: 'reject', label: 'Reject (pcs)', num: true }, { key: 'reject_pct', label: 'Reject %', num: true },
-        { key: 'yield_sap', label: 'Yield', num: true },
-    ] : [
+    // kolom tabel per mesin di halaman Production: produktivitas & kualitas
+    machineCols: [
         { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'ok', label: 'Baik (pcs)', num: true },
         { key: 'ok_kg', label: 'Baik (ton)', num: true }, { key: 'working_hours', label: 'Jam kerja', num: true },
         { key: 'cutting_pct', label: 'Cutting time', num: true }, { key: 'achievement', label: 'Capaian', num: true },
     ],
+    qualityCols: [
+        { key: 'code', label: 'Mesin' }, { key: 'area', label: 'Area' }, { key: 'total', label: 'Total (pcs)', num: true },
+        { key: 'nc', label: 'NC (pcs)', num: true }, { key: 'nc_pct', label: 'NC %', num: true },
+        { key: 'reject', label: 'Reject (pcs)', num: true }, { key: 'reject_pct', label: 'Reject %', num: true },
+        { key: 'yield_sap', label: 'Yield', num: true },
+    ],
 
     init() {
         this.initial = JSON.parse(JSON.stringify(this.f));
+        // grafik Total jam downtime tertinggi punya filter sendiri, dimuat apa pun filter utamanya
+        if (cfg.page === 'downtime') this.loadTop();
         window.addEventListener('theme-changed', () => this.renderAll());
         window.matchMedia('(max-width: 639px)').addEventListener('change', () => this.renderAll());
+        window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.full) this.toggleFull(this.full); });
         // Filter terakhir dipakai lagi saat kembali ke halaman ini (sampai user menekan Reset).
         const saved = this.loadSaved();
         if (saved) {
@@ -282,13 +304,15 @@ Alpine.data('dashboard', (cfg) => ({
     chartTitle(id) {
         const names = {
             'ch-cutting-machine': 'Grafik Cutting Time', 'ch-production': 'Grafik Hasil Produksi', 'ch-yield': 'Grafik Tren Kualitas',
-            'ch-downtime-trend': 'Grafik Tren Set Up & Downtime', 'ch-downtime-cat': 'Grafik Komposisi Set Up & Downtime',
+            'ch-downtime-trend': 'Grafik Tren Set Up & Downtime', 'ch-downtime-cat': 'Grafik Komposisi Set Up & Downtime', 'ch-downtime-type': 'Grafik Planned vs Unplanned DT', 'ch-downtime-top': 'Grafik Total Jam Downtime Tertinggi',
             'ch-downtime-pareto': 'Grafik Pareto DT Top 10', 'ch-downtime-freq': 'Grafik DT Paling Sering Top 10', 'ch-defect-pareto': 'Grafik Pareto Reject Top 10', 'ch-nc': 'Grafik Penyebab NC',
-            'ch-shift': 'Grafik Perbandingan Shift', 'ch-area': 'Grafik Perbandingan Area', 'ch-customers': 'Grafik Customer Teratas',
+            'ch-shift': 'Grafik Perbandingan Shift', 'ch-area': 'Grafik Perbandingan Area', 'ch-customers': 'Grafik Customer Teratas', 'ch-kpi-trend': 'Grafik Perbandingan KPI Repro',
         };
         const chart = { 'ch-production': 'production', 'ch-yield': 'yield' }[id];
         const c = chart && this.hasChartFilter(chart) ? this.cf[chart] : null;
         const scope = c ? this.scopeText({ areaId: c.area_id, machineIds: c.machine_id ? [c.machine_id] : [] }) : this.scopeText();
+        if (id === 'ch-downtime-top' && this.tt.data) return `${names[id]} ${this.tt.data.label} ${this.monthRangeLabel(this.tt.data.from, this.tt.data.to)}`;
+        if (id === 'ch-downtime-type' && this.tp.process) return `${names[id]} Mesin ${this.perfLabel(this.tp.process)} Periode ${fmtRangeLong(this.f.from, this.f.to)}`;
         return `${names[id] || 'Grafik'} ${scope} Periode ${fmtRangeLong(this.f.from, this.f.to)}`;
     },
     toggleMachine(id) {
@@ -366,9 +390,10 @@ Alpine.data('dashboard', (cfg) => ({
             this.f.period = data.filters.period;
             this.$nextTick(() => this.renderAll());
             ['production', 'yield'].forEach(k => this.hasChartFilter(k) && this.loadChart(k));
+            if (this.tp.process) this.loadDtType();
             // filter berubah: rincian ikut periode baru; rincian di bawah cutting time kembali ke semua mesin terfilter
             if (this.dt.open) this.openDowntime(this.dt.key, { machine: this.dt.machine, reason: this.dt.reason, anchor: this.dt.anchor, scroll: false });
-            if (cfg.page === 'downtime') this.openDowntime(this.dm.key || 'downtime', { anchor: 'machine', scroll: false });
+            if (cfg.page === 'production') this.openDowntime(this.dm.key || 'downtime', { anchor: 'machine', scroll: false });
         } finally {
             if (id === this.reqId) this.loading = false;
         }
@@ -384,7 +409,7 @@ Alpine.data('dashboard', (cfg) => ({
             return { delta: diff, good, deltaText: `${arrow} ${fmt(Math.abs(diff), 1)}${isPct ? ' poin' : '%'}` };
         };
         // tiap halaman punya kartu KPI sendiri, tidak ada yang tampil di dua halaman
-        const keys = { production: ['ok', 'cut', 'work', 'ach'], quality: ['yield', 'nc', 'reject'], downtime: ['dt', 'setup', 'lost'] }[cfg.page || 'production'];
+        const keys = { production: ['ok', 'cut', 'work', 'ach', 'yield', 'nc', 'reject'], downtime: ['dt', 'setup', 'lost'] }[cfg.page || 'production'];
         const lost = (x) => (x.downtime_hours === undefined && x.setup_hours === undefined) ? null : (x.downtime_hours || 0) + (x.setup_hours || 0);
         const all = [
             { key: 'ok', label: 'Hasil baik', hint: 'pcs', value: short(k.ok), sub: `${fmt(k.ok_kg / 1000, 1)} ton · ${fmt(k.reports)} laporan`, ...delta(k.ok, p.ok),
@@ -453,12 +478,13 @@ Alpine.data('dashboard', (cfg) => ({
         return rows.slice(0, 10).map(r => { cum += r.occurrences; return { ...r, machines: null, share: r.occurrences / total * 100, cumulative: cum / total * 100 }; });
     },
 
-    sortBy(key) {
-        this.sort = this.sort.key === key ? { key, dir: -this.sort.dir } : { key, dir: key === 'code' || key === 'area' ? 1 : -1 };
+    sortBy(key, table = 'prod') {
+        const cur = this.sorts[table];
+        this.sorts[table] = cur.key === key ? { key, dir: -cur.dir } : { key, dir: key === 'code' || key === 'area' ? 1 : -1 };
     },
-    sortedMachines() {
+    sortedMachines(table = 'prod') {
         const rows = [...(this.d?.machines || [])];
-        const { key, dir } = this.sort;
+        const { key, dir } = this.sorts[table];
         return rows.sort((a, b) => {
             const x = a[key], y = b[key];
             if (x === null || x === undefined) return 1;
@@ -468,11 +494,18 @@ Alpine.data('dashboard', (cfg) => ({
     },
 
     // ---------- grafik
+    /* Perbesar satu grafik ke layar penuh; tekan lagi / Esc / klik luar untuk kembali. */
+    toggleFull(id) {
+        this.full = this.full === id ? null : id;
+        document.body.style.overflow = this.full ? 'hidden' : '';
+        this.$nextTick(() => this.renderAll());
+    },
     draw(id, options) {
         const el = document.getElementById(id);
         if (!el) return;
         if (this.charts[id]) { this.charts[id].destroy(); }
         el.innerHTML = '';
+        if (this.full === id) options.chart.height = Math.max(340, window.innerHeight - (id === 'ch-downtime-top' ? 220 : 150));
         if (options.chart?.toolbar?.show !== false) {
             options.chart.toolbar = { ...options.chart.toolbar, tools: { ...options.chart.toolbar.tools, download: false,
                 customIcons: [{ icon: DOWNLOAD_ICON, title: 'Unduh gambar (PNG) dengan judul', class: 'chart-dl', click: () => downloadChartPng(this.charts[id], this.chartTitle(id)) }] } };
@@ -492,6 +525,8 @@ Alpine.data('dashboard', (cfg) => ({
         this.renderYield();
         this.renderDowntimeTrend();
         this.renderDowntimeCat();
+        this.renderDowntimeType();
+        if (this.tt.data) this.renderDowntimeTop();
         this.renderPareto('ch-downtime-pareto', this.d.downtime_pareto, 'hours', 'jam', 0,
             (r) => this.openDowntime(r.category_key, { reason: r.name, anchor: 'pareto' }));
         this.renderPareto('ch-downtime-freq', this.freqRows(), 'occurrences', 'kali', 0,
@@ -502,6 +537,7 @@ Alpine.data('dashboard', (cfg) => ({
         this.renderArea();
         this.renderCuttingMachines();
         this.renderCustomers();
+        if (this.kp.data) this.renderKpiTrend();
     },
 
     /* Legend satu baris untuk grafik Hasil produksi (warna sama dengan renderProduction). */
@@ -661,6 +697,7 @@ Alpine.data('dashboard', (cfg) => ({
     async openDowntime(key, { bucket = null, reason = null, machine = null, anchor = 'trend', scroll = true } = {}) {
         if (!['setup', 'downtime'].includes(key)) return; // cutting time tidak punya rincian penyebab
         const s = anchor === 'machine' ? this.dm : this.dt;
+        if (anchor === 'machine' && scroll) s.collapsed = false; // batang Cutting time per mesin diklik
         const id = ++s.reqId;
         Object.assign(s, {
             open: true, loading: true, key, bucket, reason, machine, anchor, data: null,
@@ -701,20 +738,42 @@ Alpine.data('dashboard', (cfg) => ({
 
     // ---------- KPI Repro
     kpiKarus() { return cfg.karus || []; },
+    /* KPI Individu: beberapa karu bisa dicentang untuk dibandingkan */
+    kpiKaruLabel() {
+        const ids = this.kp.user_ids.map(String), names = this.kpiKarus().filter(k => ids.includes(String(k.id))).map(k => k.name);
+        return names.length > 2 ? `${names.length} karu` : names.join(' vs ');
+    },
+    kpiCompare() { return this.kp.type === 'individu' && (this.kp.data?.karus?.length || 0) > 1; },
+    /* Tabel perbandingan karu bulan terpilih: nilai, ▲▼ vs bulan lalu, dan tanda terbaik per KPI */
+    kpiCompareRows() {
+        const karus = this.kp.data?.karus || [], metrics = this.kpiMetrics();
+        const best = Object.fromEntries(metrics.map(m => {
+            const vals = karus.map(k => k.current[m.field]).filter(v => v !== null);
+            return [m.key, vals.length > 1 ? (m.better === 'naik' ? Math.max(...vals) : Math.min(...vals)) : null];
+        }));
+        return karus.map(k => ({ id: k.id, name: k.name, rows: k.current.rows, cells: metrics.map(m => {
+            const v = k.current[m.field], p = k.previous[m.field];
+            const diff = v !== null && p !== null ? v - p : null;
+            return { key: m.key, text: v === null ? '–' : fmt(v, m.dec) + (m.unit === '%' ? '%' : ''), best: v !== null && v === best[m.key],
+                delta: diff === null ? '' : `${diff >= 0 ? '▲' : '▼'} ${fmt(Math.abs(diff), m.dec)}`, good: diff === null ? null : (m.better === 'naik' ? diff >= 0 : diff <= 0) };
+        }) }));
+    },
     async loadKpi() {
         if (!cfg.kpiEndpoint || !this.kp.month) return;
-        if (this.kp.type === 'individu' && !this.kp.user_id) { this.kp.data = null; this.kp.error = ''; return; }
+        if (this.kp.type === 'individu' && !this.kp.user_ids.length) { this.kp.data = null; this.kp.error = ''; return; }
         const id = ++this.kp.reqId;
         this.kp.loading = true;
         this.kp.error = '';
-        const qs = new URLSearchParams(Object.entries({ type: this.kp.type, month: this.kp.month, area_id: this.kp.area_id, user_id: this.kp.type === 'individu' ? this.kp.user_id : '' })
+        const qs = new URLSearchParams(Object.entries({ type: this.kp.type, month: this.kp.month, range: this.kp.range, area_id: this.kp.area_id })
             .filter(([, v]) => v !== '' && v !== null && v !== undefined));
+        if (this.kp.type === 'individu') this.kp.user_ids.forEach(id => qs.append('user_ids[]', id));
         try {
             const res = await fetch(cfg.kpiEndpoint + '?' + qs, { headers: { Accept: 'application/json' } });
             const data = await res.json();
             if (id !== this.kp.reqId) return;
             if (!res.ok) { this.kp.data = null; this.kp.error = Object.values(data.errors || {})[0]?.[0] || 'KPI gagal dimuat.'; return; }
             this.kp.data = data;
+            this.$nextTick(() => this.renderKpiTrend());
         } catch (e) {
             if (id === this.kp.reqId) this.kp.error = 'Koneksi terputus, coba lagi.';
         } finally {
@@ -726,10 +785,67 @@ Alpine.data('dashboard', (cfg) => ({
         const month = y ? `${MONTHS_FULL[+m - 1]} ${y}` : '';
         const area = this.areaName(this.kp.area_id) || 'Semua area';
         if (this.kp.type === 'individu') {
-            const karu = this.kpiKarus().find(k => String(k.id) === String(this.kp.user_id))?.name || '';
+            const karu = this.kpiKaruLabel();
             return ['KPI Karu', area, karu, month].filter(Boolean).join(' · ');
         }
         return ['KPI Dept', area, month].join(' · ');
+    },
+    /* Grafik perbandingan KPI per bulan: satu metrik dipilih, bulan terpilih disorot, garis putus-putus = rata-rata rentang. */
+    kpiMetrics() {
+        return [
+            { key: 'prod', label: 'Produktivitas', field: 'productivity', unit: 'pcs/jam', dec: 1, better: 'naik' },
+            { key: 'cut', label: 'Cutting time', field: 'cutting_gap_hours', unit: 'jam di luar cutting', dec: 1, better: 'turun' },
+            { key: 'defect', label: 'Defect ratio', field: 'defect_ratio', unit: '%', dec: 2, better: 'turun' },
+        ];
+    },
+    kpiMetric() { return this.kpiMetrics().find(m => m.key === this.kp.metric); },
+    kpiAvgText() {
+        if (this.kpiCompare()) return 'batang per karu';
+        const m = this.kpiMetric(), vals = (this.kp.data?.trend || []).map(r => r[m.field]).filter(v => v !== null);
+        return vals.length ? `rata-rata ${vals.length} bulan ${fmt(vals.reduce((a, v) => a + v, 0) / vals.length, m.dec)}${m.unit === '%' ? '%' : ' ' + m.unit} (garis putus-putus)` : '';
+    },
+    renderKpiTrend() {
+        if (this.kpiCompare()) return this.renderKpiCompare();
+        const rows = this.kp.data?.trend || [], m = this.kpiMetric(), t = theme();
+        const vals = rows.map(r => r[m.field]);
+        if (!vals.some(v => v !== null)) return this.empty('ch-kpi-trend', 'Belum ada data KPI pada rentang ini');
+        const known = vals.filter(v => v !== null), avg = known.reduce((a, v) => a + v, 0) / known.length;
+        const label = (ym) => { const [y, mo] = ym.split('-'); return `${MONTHS[+mo - 1]} ${y.slice(2)}`; };
+        const suffix = m.unit === '%' ? '%' : '';
+        const brand = getComputedStyle(document.documentElement).getPropertyValue('--brand').trim() || '#ec1c24';
+        this.draw('ch-kpi-trend', base(t, {
+            chart: { type: 'bar', height: 280 },
+            series: [{ name: m.label, data: vals }],
+            colors: [({ dataPointIndex }) => dataPointIndex === rows.length - 1 ? brand : t.series[0]],
+            plotOptions: { bar: { columnWidth: rows.length > 6 ? '60%' : '42%', borderRadius: 4, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
+            dataLabels: { enabled: true, offsetY: -18, formatter: v => v === null ? '' : fmt(v, m.dec) + suffix, style: { fontSize: '11px', fontWeight: 600, colors: [t.ink] } },
+            annotations: { yaxis: [{ y: avg, strokeDashArray: 4, borderColor: t.muted }] },
+            xaxis: { categories: rows.map(r => label(r.month)), axisTicks: { show: false } },
+            yaxis: { min: 0, max: niceCeil(Math.max(...known, avg) * 1.2), tickAmount: 4, labels: { formatter: v => fmt(v, m.dec === 2 ? 1 : 0) + suffix } },
+            tooltip: { theme: t.mode, y: { formatter: (v, o) => v === null ? 'belum ada data'
+                : `${fmt(v, m.dec)} ${m.unit}` + (o.dataPointIndex > 0 && vals[o.dataPointIndex - 1] !== null
+                    ? ` · ${v - vals[o.dataPointIndex - 1] >= 0 ? '▲' : '▼'} ${fmt(Math.abs(v - vals[o.dataPointIndex - 1]), m.dec)} vs bulan sebelumnya` : '') } },
+        }));
+    },
+    /* Beberapa karu: batang per karu berdampingan tiap bulan untuk KPI yang dipilih */
+    renderKpiCompare() {
+        const karus = this.kp.data.karus, m = this.kpiMetric(), t = theme(), months = karus[0].trend.map(r => r.month);
+        const all = karus.flatMap(k => k.trend.map(r => r[m.field])).filter(v => v !== null);
+        if (!all.length) return this.empty('ch-kpi-trend', 'Belum ada data KPI karu terpilih pada rentang ini');
+        const label = (ym) => { const [y, mo] = ym.split('-'); return `${MONTHS[+mo - 1]} ${y.slice(2)}`; };
+        const suffix = m.unit === '%' ? '%' : '';
+        const dense = karus.length * months.length > 24;
+        this.draw('ch-kpi-trend', base(t, {
+            chart: { type: 'bar', height: 300 },
+            series: karus.map(k => ({ name: k.name, data: k.trend.map(r => r[m.field]) })),
+            colors: karus.map((k, i) => t.series[i % t.series.length]),
+            plotOptions: { bar: { columnWidth: Math.min(85, 30 + karus.length * 12) + '%', borderRadius: 3, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
+            dataLabels: { enabled: !dense, offsetY: -16, formatter: v => v === null ? '' : fmt(v, m.dec === 2 ? 1 : 0) + suffix, style: { fontSize: '10px', fontWeight: 600, colors: [t.ink] } },
+            xaxis: { categories: months.map(label), axisTicks: { show: false } },
+            yaxis: { min: 0, max: niceCeil(Math.max(...all) * 1.2), tickAmount: 4, labels: { formatter: v => fmt(v, m.dec === 2 ? 1 : 0) + suffix } },
+            legend: { show: true, position: 'top', horizontalAlign: 'left', fontSize: '12px', labels: { colors: t.ink2 }, markers: { size: 5, shape: 'circle' } },
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: v => v === null ? 'belum ada data' : `${fmt(v, m.dec)} ${m.unit}` } },
+        }));
     },
     kpiCards() {
         const c = this.kp.data?.current || {}, p = this.kp.data?.previous || {};
@@ -747,6 +863,99 @@ Alpine.data('dashboard', (cfg) => ({
             { key: 'defect', label: 'Defect ratio', unit: '% NG', value: c.defect_ratio === null ? '-' : fmt(c.defect_ratio, 2) + '%', ...delta(c.defect_ratio, p.defect_ratio, false, '%'),
                 formula: 'Total NG ÷ total cutting × 100', detail: `${fmt(c.ng)} pcs NG ÷ ${fmt(c.total)} pcs cutting` },
         ];
+    },
+
+    perfLabel(key) { return (cfg.perfProcesses || {})[key] || key; },
+    dtTypeData() { return this.tp.process ? this.tp.data : this.d?.downtime_type; },
+    async loadDtType() {
+        if (!this.tp.process) { this.tp.data = null; return this.renderDowntimeType(); }
+        const id = ++this.tp.reqId;
+        const res = await fetch(cfg.typeEndpoint + '?' + this.query({ type_process: this.tp.process }), { headers: { Accept: 'application/json' } });
+        const data = await res.json();
+        if (id !== this.tp.reqId) return;
+        this.tp.data = data.downtime_type;
+        this.$nextTick(() => this.renderDowntimeType());
+    },
+    async loadTop() {
+        const id = ++this.tt.reqId;
+        const qs = new URLSearchParams(Object.entries({ process: this.tt.process, from: this.tt.from, to: this.tt.to }).filter(([, v]) => v));
+        const res = await fetch(cfg.topEndpoint + '?' + qs, { headers: { Accept: 'application/json' } });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (id !== this.tt.reqId) return;
+        Object.assign(this.tt, { data, from: data.from, to: data.to });
+        this.$nextTick(() => this.renderDowntimeTop());
+    },
+    monthShort(ym) { const [y, m] = ym.split('-'); return `${MONTHS[+m - 1]} ${y.slice(2)}`; },
+    monthRangeLabel(from, to) {
+        const f = from.split('-'), t = to.split('-');
+        if (from === to) return `${MONTHS_FULL[+f[1] - 1]} ${f[0]}`;
+        return `${MONTHS[+f[1] - 1]}${f[0] !== t[0] ? ' ' + f[0] : ''} s.d. ${MONTHS[+t[1] - 1]} ${t[0]}`;
+    },
+    topMonthColor(i) { const c = isDark() ? DT_TOP_MONTH_COLORS.dark : DT_TOP_MONTH_COLORS.light; return c[i % c.length]; },
+    /* Baris tipe di tabel: kolom berurutan dengan tipe sama digabung (seperti sel merge di Excel) */
+    topTypeGroups() {
+        const groups = [];
+        (this.tt.data?.reasons || []).forEach((r, i) => {
+            const last = groups[groups.length - 1];
+            if (last && last.type === r.dt_type) last.span++;
+            else groups.push({ start: i, span: 1, type: r.dt_type, label: { planned: 'Planned DT', unplanned: 'Unplanned DT' }[r.dt_type] || r.dt_type });
+        });
+        return groups;
+    },
+    renderDowntimeTop() {
+        const t = theme(), d = this.tt.data, id = 'ch-downtime-top';
+        if (!d || !d.reasons.length) return this.empty(id, 'Belum ada downtime untuk jenis mesin & bulan ini');
+        const mobile = isMobile();
+        // nama DT dipecah per kata supaya muat di bawah batang
+        const wrap = (name) => name.split(/\s+/).reduce((lines, w) => {
+            const last = lines[lines.length - 1];
+            if (last && (last + ' ' + w).length <= 14) lines[lines.length - 1] = last + ' ' + w; else lines.push(w);
+            return lines;
+        }, []);
+        this.draw(id, base(t, {
+            chart: { type: 'bar', height: 380 },
+            series: d.months.map((m, i) => ({ name: this.monthShort(m), data: d.reasons.map(r => r.data[i]) })),
+            colors: d.months.map((m, i) => this.topMonthColor(i)),
+            fill: { opacity: 1 },
+            plotOptions: { bar: { columnWidth: d.months.length > 6 ? '88%' : '78%', borderRadius: 2, dataLabels: { position: 'top' } } },
+            dataLabels: { enabled: !mobile && d.months.length <= 6, offsetY: -16, style: { fontSize: '9.5px', fontWeight: 500, colors: [t.ink2] },
+                formatter: v => v ? fmt(v, 0) : '' },
+            xaxis: { categories: d.reasons.map(r => wrap(r.name)), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: 0, hideOverlappingLabels: false, trim: false, style: { fontSize: mobile ? '9px' : '11px' } }, tooltip: { enabled: false } },
+            yaxis: { min: 0, max: niceCeil(Math.max(...d.reasons.flatMap(r => r.data)) * 1.15), tickAmount: 4, labels: { formatter: v => fmt(v, 0) },
+                title: { text: 'Jam', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+            tooltip: { theme: t.mode, shared: true, intersect: false, x: { formatter: (v, o) => esc(d.reasons[o.dataPointIndex]?.name || '') },
+                y: { formatter: v => v === null || v === undefined ? '-' : fmt(v, 1) + ' jam' } },
+        }));
+    },
+
+    dtTypeColor(key) {
+        const t = theme();
+        return { setup: t.series[3], planned: t.series[0], unplanned: CRITICAL }[key] || t.other;
+    },
+    /* share satu tipe terhadap total Set Up + Planned + Unplanned */
+    dtTypeShare(s) {
+        const total = (this.dtTypeData()?.series || []).reduce((a, x) => a + x.hours, 0);
+        return total > 0 ? s.hours / total * 100 : 0;
+    },
+
+    renderDowntimeType() {
+        const t = theme(), dt = this.dtTypeData();
+        if (!dt || !dt.periods.length) return this.empty('ch-downtime-type');
+        const n = dt.periods.length, step = Math.ceil(n / 16);
+        this.draw('ch-downtime-type', base(t, {
+            chart: { type: 'bar', height: 320, stacked: true },
+            series: dt.series.map(s => ({ name: s.name, data: s.data })),
+            colors: dt.series.map(s => this.dtTypeColor(s.key)),
+            plotOptions: { bar: { columnWidth: n > 20 ? '72%' : '50%', borderRadius: 4, borderRadiusApplication: 'end', borderRadiusWhenStacked: 'last',
+                dataLabels: { total: { enabled: true, offsetY: -2, style: { fontSize: '10px', fontWeight: 600, color: t.ink2 },
+                    formatter: (v, o) => (o?.dataPointIndex ?? 0) % step === 0 ? fmt(v, 0) : '' } } } },
+            xaxis: { categories: dt.periods.map(p => periodLabel(p, this.f.period)), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: -45, hideOverlappingLabels: true, style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: { min: 0, tickAmount: 4, title: { text: 'Jam', style: { fontSize: '11px', fontWeight: 500, color: t.muted } }, labels: { formatter: v => fmt(v, 0) } },
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: v => v === null || v === undefined ? '-' : fmt(v, 1) + ' jam' } },
+        }));
     },
 
     renderDowntimeCat() {
@@ -933,7 +1142,207 @@ function boardTheme() {
     };
 }
 
+/* ------------------------------------------------------------------ Dashboard › Performance Mesin (sheet Excel GRF) */
+Alpine.data('performance', (cfg) => ({
+    d: cfg.data,
+    charts: {},
+    full: null, // id grafik yang sedang dibuka layar penuh
+
+    init() {
+        this.renderAll();
+        window.addEventListener('theme-changed', () => this.renderAll());
+        window.matchMedia('(max-width: 639px)').addEventListener('change', () => this.renderAll());
+        window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.full) this.toggleFull(this.full); });
+    },
+    /* Perbesar satu grafik ke layar penuh (tabel disembunyikan); tekan lagi / Esc / klik luar untuk kembali. */
+    toggleFull(id) {
+        this.full = this.full === id ? null : id;
+        document.body.style.overflow = this.full ? 'hidden' : '';
+        this.$nextTick(() => this.renderAll());
+    },
+    yearData(y) { return this.d.monthly[y] || { total: {}, months: [] }; },
+    kpis() {
+        const c = this.yearData(this.d.year).total, p = this.yearData(this.d.year - 1).total;
+        const prev = (v, f) => `${this.d.year - 1}: ${v === null || v === undefined || (!v && !p.hours) ? '–' : f(v)}`;
+        const pct = (v) => fmt(v, 1) + '%';
+        return [
+            { key: 'pc', label: 'Total PC', value: short(c.pc), prev: prev(p.pc, short) },
+            { key: 'kg', label: 'Total KG', value: short(c.kg), prev: prev(p.kg, short) },
+            { key: 'ct', label: 'CT%', value: c.ct_pct === null ? '–' : pct(c.ct_pct), prev: prev(p.ct_pct, pct) },
+            { key: 'su', label: 'SU%', value: c.su_pct === null ? '–' : pct(c.su_pct), prev: prev(p.su_pct, pct) },
+            { key: 'dt', label: 'DT%', value: c.dt_pct === null ? '–' : pct(c.dt_pct), prev: prev(p.dt_pct, pct) },
+            { key: 'jk', label: 'Jam kerja', value: fmt(c.hours, 0), prev: prev(p.hours, v => fmt(v, 0)) },
+            { key: 'kgpc', label: 'KG/PC', value: c.kg_per_pc === null ? '–' : fmt(c.kg_per_pc, 3), prev: prev(p.kg_per_pc, v => fmt(v, 3)) },
+            { key: 'pcjam', label: 'PC/Jam (jam kerja)', value: c.pc_per_hour === null ? '–' : fmt(c.pc_per_hour, 0), prev: prev(p.pc_per_hour, v => fmt(v, 0)) },
+            { key: 'pcct', label: 'PC/Jam (net CT)', value: c.pc_per_cut_hour == null ? '–' : fmt(c.pc_per_cut_hour, 0), prev: prev(p.pc_per_cut_hour, v => fmt(v, 0)) },
+            { key: 'kgjam', label: 'KG/Jam (jam kerja)', value: c.kg_per_hour == null ? '–' : fmt(c.kg_per_hour, 0), prev: prev(p.kg_per_hour, v => fmt(v, 0)) },
+            { key: 'kgct', label: 'KG/Jam (net CT)', value: c.kg_per_cut_hour == null ? '–' : fmt(c.kg_per_cut_hour, 0), prev: prev(p.kg_per_cut_hour, v => fmt(v, 0)) },
+        ];
+    },
+
+    draw(id, title, options) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (this.charts[id]) this.charts[id].destroy();
+        el.innerHTML = '';
+        if (this.full === id) options.chart.height = Math.max(340, window.innerHeight - 150);
+        options.chart.toolbar = { ...options.chart.toolbar, tools: { ...options.chart.toolbar.tools, download: false,
+            customIcons: [{ icon: DOWNLOAD_ICON, title: 'Unduh gambar (PNG) dengan judul', class: 'chart-dl', click: () => downloadChartPng(this.charts[id], title) }] } };
+        this.charts[id] = new ApexCharts(el, options);
+        this.charts[id].render();
+    },
+    empty(id, text) {
+        if (this.charts[id]) { this.charts[id].destroy(); delete this.charts[id]; }
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = `<div class="grid place-items-center h-[280px] text-[13px]" style="color:var(--muted)">${esc(text)}</div>`;
+    },
+
+    /* Batang Total PC & Total KG (sumbu kiri) + garis CT%, SU%, DT% (sumbu kanan), seperti grafik "OUTPUT VS CT" di Excel. */
+    outputVsCt(id, title, categories, rows) {
+        const t = theme(), mobile = isMobile();
+        const barMax = Math.max(1, ...rows.map(r => Math.max(r.pc || 0, r.kg || 0)));
+        const c = grfColors();
+        const pctSeries = [['CT%', 'ct_pct', c.ct], ['SU%', 'su_pct', c.su], ['DT%', 'dt_pct', c.dt]];
+        this.draw(id, title, base(t, {
+            chart: { type: 'line', height: 340 },
+            series: [
+                { name: 'Total PC', type: 'column', data: rows.map(r => r.hours ? r.pc : null) },
+                { name: 'Total KG', type: 'column', data: rows.map(r => r.hours ? Math.round(r.kg) : null) },
+                ...pctSeries.map(([name, key]) => ({ name, type: 'line', data: rows.map(r => r[key]) })),
+            ],
+            colors: [c.pc, c.kg, ...pctSeries.map(s => s[2])],
+            plotOptions: { bar: { columnWidth: rows.length > 14 ? '78%' : '62%', borderRadius: 3, borderRadiusApplication: 'end' } },
+            stroke: { width: [0, 0, 2.5, 2, 2], curve: 'smooth' },
+            markers: { size: [0, 0, 4, 3, 3], strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
+            dataLabels: { enabled: !mobile, enabledOnSeries: [2], offsetY: -8, style: { fontSize: '9.5px', fontWeight: 600 },
+                background: { enabled: true, borderWidth: 0, borderRadius: 3, padding: 3, opacity: 0.9 },
+                formatter: v => v === null || v === undefined ? '' : fmt(v, 1) + '%' },
+            xaxis: { categories, axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: -45, hideOverlappingLabels: false, trim: false, style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: [
+                { seriesName: ['Total PC', 'Total KG'], min: 0, max: niceCeil(barMax * 1.1), tickAmount: 4, labels: { formatter: v => short(v) },
+                    title: { text: 'PC / KG', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+                { seriesName: ['CT%', 'SU%', 'DT%'], opposite: true, min: 0, max: 100, tickAmount: 4, labels: { formatter: v => fmt(v, 0) + '%' },
+                    title: { text: 'CT / SU / DT %', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+            ],
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: (v, o) => v === null || v === undefined ? '-'
+                : (o.seriesIndex >= 2 ? fmt(v, 2) + '%' : fmt(v, 0) + (o.seriesIndex === 1 ? ' kg' : ' pcs')) } },
+        }));
+    },
+
+    /* Batang Total PC & KG + garis jam kerja per bulan ("OT VS OUTPUT, JK" di Excel; OT belum ada di data). */
+    hoursVsOutput(id, title, categories, rows) {
+        const t = theme(), c = grfColors();
+        const barMax = Math.max(1, ...rows.map(r => Math.max(r.pc || 0, r.kg || 0)));
+        this.draw(id, title, base(t, {
+            chart: { type: 'line', height: 340 },
+            series: [
+                { name: 'Total PC', type: 'column', data: rows.map(r => r.hours ? r.pc : null) },
+                { name: 'Total KG', type: 'column', data: rows.map(r => r.hours ? Math.round(r.kg) : null) },
+                { name: 'Jam kerja', type: 'line', data: rows.map(r => r.hours || null) },
+            ],
+            colors: [c.pc, c.kg, c.hours],
+            plotOptions: { bar: { columnWidth: '62%', borderRadius: 3, borderRadiusApplication: 'end' } },
+            stroke: { width: [0, 0, 2.5], curve: 'smooth' },
+            markers: { size: [0, 0, 4], strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
+            dataLabels: { enabled: !isMobile(), enabledOnSeries: [2], offsetY: -8, style: { fontSize: '9.5px', fontWeight: 600 },
+                background: { enabled: true, borderWidth: 0, borderRadius: 3, padding: 3, opacity: 0.9 }, formatter: v => v ? fmt(v, 0) : '' },
+            xaxis: { categories, axisBorder: { color: t.axis }, axisTicks: { show: false }, labels: { style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: [
+                { seriesName: ['Total PC', 'Total KG'], min: 0, max: niceCeil(barMax * 1.1), tickAmount: 4, labels: { formatter: v => short(v) },
+                    title: { text: 'PC / KG', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+                { seriesName: 'Jam kerja', opposite: true, min: 0, max: niceCeil(Math.max(1, ...rows.map(r => r.hours || 0)) * 1.15), tickAmount: 4,
+                    labels: { formatter: v => fmt(v, 0) }, title: { text: 'Jam kerja', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+            ],
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: (v, o) => v === null || v === undefined ? '-'
+                : fmt(v, o.seriesIndex === 2 ? 1 : 0) + [' pcs', ' kg', ' jam'][o.seriesIndex] } },
+        }));
+    },
+
+    /*
+     * Produktivitas per mesin: batang per jam kerja (impact downtime) di samping batang per jam net cutting time (speed potong).
+     * unit = 'pc' | 'kg' → kolom {unit}_per_hour & {unit}_per_cut_hour.
+     */
+    productivity(id, title, rows, unit) {
+        const t = theme(), c = grfColors(), mobile = isMobile();
+        const name = unit === 'kg' ? 'KG/Jam' : 'PC/Jam';
+        const jk = rows.map(r => r[`${unit}_per_hour`]), ct = rows.map(r => r[`${unit}_per_cut_hour`]);
+        this.draw(id, title, base(t, {
+            chart: { type: 'bar', height: 340 },
+            series: [{ name: `${name} (jam kerja)`, data: jk }, { name: `${name} (net cutting time)`, data: ct }],
+            colors: unit === 'kg' ? [c.kgpc, c.kg] : [c.ct, c.pc],
+            plotOptions: { bar: { columnWidth: rows.length > 10 ? '80%' : '62%', borderRadius: 3, borderRadiusApplication: 'end',
+                dataLabels: { position: 'top' } } },
+            dataLabels: { enabled: !mobile && rows.length <= 14, offsetY: -16, style: { fontSize: '9.5px', fontWeight: 600, colors: [t.ink2] },
+                formatter: v => v === null || v === undefined ? '' : fmt(v, 0) },
+            xaxis: { categories: rows.map(r => r.code), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: -45, hideOverlappingLabels: false, style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: { min: 0, max: niceCeil(Math.max(1, ...jk, ...ct) * 1.15), tickAmount: 4, labels: { formatter: v => fmt(v, 0) },
+                title: { text: name, style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: v => v === null || v === undefined ? '-' : fmt(v, 1) + (unit === 'kg' ? ' kg/jam' : ' pcs/jam') } },
+        }));
+    },
+
+    renderAll() {
+        const L = cfg.label, months = MONTHS;
+        const has = (rows) => rows.some(r => r.hours > 0);
+        for (const y of this.d.years) {
+            const m = this.yearData(y).months;
+            if (has(m)) {
+                this.outputVsCt(`perf-month-${y}`, `Output vs CT Mesin ${L} ${y}`, months, m);
+                this.hoursVsOutput(`perf-hours-${y}`, `Jam Kerja vs Output Mesin ${L} ${y}`, months, m);
+            } else {
+                this.empty(`perf-month-${y}`, `Belum ada data ${L} tahun ${y}`);
+                this.empty(`perf-hours-${y}`, `Belum ada data ${L} tahun ${y}`);
+            }
+            const mc = this.d.machines[y].rows;
+            const scope = this.d.month ? MONTHS_FULL[this.d.month - 1] + ' ' : '';
+            if (has(mc)) this.outputVsCt(`perf-machine-${y}`, `Output vs CT ${L} per Mesin ${scope}${y}`, mc.map(r => r.code), mc);
+            else this.empty(`perf-machine-${y}`, `Belum ada data ${L} ${scope}${y}`);
+            if (y === this.d.year) {
+                if (has(mc)) {
+                    this.productivity('perf-pcjam', `PC/Jam per Mesin ${L} ${scope}${y}`, mc, 'pc');
+                    this.productivity('perf-kgjam', `KG/Jam per Mesin ${L} ${scope}${y}`, mc, 'kg');
+                } else {
+                    this.empty('perf-pcjam', `Belum ada data ${L} ${scope}${y}`);
+                    this.empty('perf-kgjam', `Belum ada data ${L} ${scope}${y}`);
+                }
+            }
+        }
+        this.d.areas.forEach((a, i) => {
+            const rows = this.d.years.flatMap(y => a.years[y].rows.map(r => ({ ...r, label: [r.code, String(y)] })));
+            if (has(rows)) this.outputVsCt(`perf-area-${i}`, `Output vs CT ${L} ${a.name} ${this.d.years.join('-')}`, rows.map(r => r.label), rows);
+            else this.empty(`perf-area-${i}`, 'Belum ada data');
+        });
+        this.renderTrend();
+    },
+
+    renderTrend() {
+        const t = theme(), c = grfColors(), rows = this.d.trend, id = 'perf-trend';
+        if (!rows.some(r => r.pc_per_hour)) return this.empty(id, 'Belum ada data');
+        const kg = rows.map(r => r.kg_per_pc), pcs = rows.map(r => r.pc_per_hour);
+        const kgVals = kg.filter(v => v !== null);
+        this.draw(id, `KG/PC vs PC/Jam Output Mesin ${cfg.label} ${this.d.years.join(' s.d. ')}`, base(t, {
+            chart: { type: 'line', height: 340 },
+            series: [{ name: 'KG/PC', data: kg }, { name: 'PC/Jam', data: pcs }],
+            colors: [c.kgpc, c.pcjam],
+            stroke: { width: [2.5, 2.5], curve: 'smooth' },
+            markers: { size: 4, strokeWidth: 2, strokeColors: t.surface, hover: { size: 6 } },
+            xaxis: { categories: rows.map(r => `${MONTHS[r.month - 1]} ${String(r.year).slice(2)}`), axisBorder: { color: t.axis }, axisTicks: { show: false },
+                labels: { rotate: -45, style: { fontSize: '11px' } }, tooltip: { enabled: false } },
+            yaxis: [
+                { seriesName: 'KG/PC', min: 0, max: Math.max(0.1, Math.ceil(Math.max(...kgVals, 0) * 1.25 * 100) / 100), tickAmount: 4,
+                    labels: { formatter: v => fmt(v, 2) }, title: { text: 'KG/PC', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+                { seriesName: 'PC/Jam', opposite: true, min: 0, max: niceCeil(Math.max(1, ...pcs.filter(v => v !== null)) * 1.15), tickAmount: 4,
+                    labels: { formatter: v => fmt(v, 0) }, title: { text: 'PC/Jam', style: { fontSize: '11px', fontWeight: 500, color: t.muted } } },
+            ],
+            tooltip: { theme: t.mode, shared: true, intersect: false, y: { formatter: (v, o) => v === null || v === undefined ? '-' : (o.seriesIndex === 0 ? fmt(v, 3) + ' kg/pc' : fmt(v, 1) + ' pc/jam') } },
+        }));
+    },
+}));
+
 Alpine.data('monitoringDaily', (cfg) => ({
+    followUpMinutes: cfg.followUpMinutes, // downtime >= menit ini tampil dengan root cause, tindakan, status & PIC
     f: { groups: cfg.filters.groups || [], area_id: cfg.filters.area_id ? String(cfg.filters.area_id) : '', date: cfg.filters.date, shift: cfg.filters.shift ? String(cfg.filters.shift) : '' },
     initial: null,
     d: null,
@@ -942,6 +1351,9 @@ Alpine.data('monitoringDaily', (cfg) => ({
     reqId: 0,
     full: null, // id grafik yang sedang dibuka layar penuh
     pro: null, // kartu mesin yang sedang dibuka rincian PRO-nya
+    ng: null, // batang NG tertinggi yang diklik: PRO & keterangan NG mesin itu
+    showLoss: false, // grafik Set Up & Downtime bulanan disembunyikan sampai diminta
+    mFocus: null, // rincian per mesin: null = tersembunyi, 'all' = semua mesin, angka = id mesin yang diklik di grafik Performance
 
     init() {
         this.initial = { groups: [], area_id: '', date: cfg.today, shift: '' };
@@ -993,6 +1405,8 @@ Alpine.data('monitoringDaily', (cfg) => ({
             this.f.date = data.filters.date;
             // popup rincian PRO yang terbuka ikut data baru (tertutup bila mesinnya tidak ada lagi di filter baru)
             if (this.pro) this.pro = data.machines.find(m => m.machine_id === this.pro.machine_id && m.pros?.length) || null;
+            if (this.ng) this.ng = data.ng_top.find(r => r.machine_id === this.ng.machine_id) || null;
+            if (typeof this.mFocus === 'number' && !data.machines.some(m => m.machine_id === this.mFocus)) this.mFocus = null;
             if (!this.pro) document.body.style.overflow = this.full ? 'hidden' : '';
             this.$nextTick(() => this.renderAll());
         } finally {
@@ -1040,10 +1454,28 @@ Alpine.data('monitoringDaily', (cfg) => ({
         if (!this.d) return;
         if (this.pro) this.renderPros();
         this.renderActStd();
-        this.renderLoss();
+        if (this.showLoss) this.renderLoss();
         this.renderProduction();
         this.renderEfficiency();
         this.renderNg();
+    },
+
+    toggleLoss() {
+        this.showLoss = !this.showLoss;
+        if (!this.showLoss && this.full === 'ch-md-loss') this.toggleFull('ch-md-loss');
+        if (this.showLoss && this.d) this.$nextTick(() => this.renderLoss());
+    },
+    /* Klik batang grafik Performance mesin: tampilkan kartu rincian mesin itu dan gulir ke sana. */
+    focusMachine(id) {
+        if (this.full) this.toggleFull(this.full);
+        this.mFocus = id;
+        this.$nextTick(() => document.getElementById('md-machines')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    },
+    /* Klik batang NG tertinggi: tabel PRO yang NG beserta keterangan NG-nya. */
+    openNg(row) {
+        if (this.full) this.toggleFull(this.full);
+        this.ng = row;
+        this.$nextTick(() => document.getElementById('md-ng-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
     },
 
     /* Rincian PRO satu mesin: PRO mana yang menyumbang Set Up & Downtime (popup dari tombol di kartu mesin). */
@@ -1104,15 +1536,20 @@ Alpine.data('monitoringDaily', (cfg) => ({
         }));
     },
 
-    /* 3. ACTUAL / STANDART per mesin = (Act output ÷ Std output) × Cutting time % */
+    /* 3. ACTUAL / STANDART per mesin = Act output ÷ Std output × 100 (hijau ≥ 100%, kuning 90–99%, merah < 90%) */
     renderActStd() {
         const t = boardTheme(), rows = this.d.machines.filter(r => r.actual_standard !== null && r.actual_standard !== undefined);
         if (!rows.length) return this.empty('ch-md-actstd', 'Belum ada Act output & Std output di Form Rekapan');
         const max = Math.max(110, niceCeil(Math.max(...rows.map(r => r.actual_standard)) * 1.12));
+        const color = (v) => v >= 100 ? t.good : (v >= 90 ? t.gold : t.bad);
         this.draw('ch-md-actstd', base(t, {
-            chart: { type: 'bar', height: 210, toolbar: { show: false } },
+            chart: { type: 'bar', height: 210, toolbar: { show: false }, events: {
+                dataPointSelection: (e, ctx, o) => this.focusMachine(rows[o.dataPointIndex].machine_id),
+                xAxisLabelClick: (e, ctx, o) => o?.labelIndex >= 0 && this.focusMachine(rows[o.labelIndex].machine_id),
+            } },
             series: [{ name: 'Actual / Standart', data: rows.map(r => r.actual_standard) }],
-            colors: [t.green],
+            colors: [({ value }) => color(value)],
+            annotations: { yaxis: [{ y: 100, strokeDashArray: 4, borderColor: t.ink2, opacity: .6 }] },
             plotOptions: { bar: { columnWidth: rows.length > 12 ? '70%' : '55%', borderRadius: 3, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
             dataLabels: { enabled: true, offsetY: -16, formatter: v => fmt(v, 1) + '%', style: { fontSize: '9.5px', fontWeight: 600, colors: [t.ink] } },
             xaxis: { categories: rows.map(r => r.code), axisBorder: { color: t.axis }, axisTicks: { show: false },
@@ -1123,7 +1560,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
             tooltip: { theme: t.mode, custom: ({ dataPointIndex: i }) => {
                 const r = rows[i];
                 return `<div class="px-3 py-2 text-[12px]"><div class="font-semibold mb-0.5">${esc(r.code)}</div>`
-                    + `Actual / Standart ${fmt(r.actual_standard, 1)}%<br>Cutting time ${fmt(r.cutting_pct, 1)}%</div>`;
+                    + `Actual / Standart ${fmt(r.actual_standard, 1)}%<br>Act output ${fmt(r.act_output, 1)} · Std output ${fmt(r.std_output, 1)} pcs/jam</div>`;
             } },
         }));
     },
@@ -1152,7 +1589,10 @@ Alpine.data('monitoringDaily', (cfg) => ({
         if (!rows.length) return this.empty('ch-md-production', undefined, 300);
         const maxPcs = niceCeil(Math.max(1, ...rows.map(r => r.pcs)) * 1.15);
         this.draw('ch-md-production', base(t, {
-            chart: { type: 'line', height: 310, toolbar: { show: false } },
+            chart: { type: 'line', height: 310, toolbar: { show: false }, events: {
+                dataPointSelection: (e, ctx, o) => this.focusMachine(rows[o.dataPointIndex].machine_id),
+                xAxisLabelClick: (e, ctx, o) => o?.labelIndex >= 0 && this.focusMachine(rows[o.labelIndex].machine_id),
+            } },
             series: [
                 { name: 'Total cutting pcs', type: 'column', data: rows.map(r => r.pcs) },
                 { name: 'Cutting time %', type: 'line', data: rows.map(r => r.cutting_pct) },
@@ -1224,7 +1664,7 @@ Alpine.data('monitoringDaily', (cfg) => ({
         const t = boardTheme(), rows = this.d.ng_top;
         if (!rows.length) return this.empty('ch-md-ng', 'Tidak ada NG pada tanggal ini', 300);
         this.draw('ch-md-ng', base(t, {
-            chart: { type: 'bar', height: 310, toolbar: { show: false } },
+            chart: { type: 'bar', height: 310, toolbar: { show: false }, events: { dataPointSelection: (e, ctx, o) => this.openNg(rows[o.dataPointIndex]) } },
             series: [{ name: 'NG rate', data: rows.map(r => r.rate) }],
             colors: [t.pink],
             plotOptions: { bar: { columnWidth: '55%', borderRadius: 3, borderRadiusApplication: 'end', dataLabels: { position: 'top' } } },
@@ -1291,13 +1731,14 @@ Alpine.data('scheduleEditor', (cfg) => ({
     row: {},
     st: { show: false, order_no: '', status: 'open', note: '', pro_ok: 0, pro_plan: 0 },
     nf: (v) => nf.format(v || 0),
-    /* Status PRO: Open / Proses dihitung otomatis; dialog ini hanya untuk menutup (selesai / cancel) atau membuka lagi */
-    openStatus(p) {
-        this.st = { show: true, order_no: p.order_no, status: ['selesai', 'cancel'].includes(p.status) ? p.status : 'selesai', note: p.note || '', pro_ok: p.pro_ok, pro_plan: p.pro_plan };
+    /* Status PRO: Open / Proses dihitung otomatis; tiap tombol (Selesai / Cancel / Buka lagi) membuka konfirmasi untuk aksinya sendiri */
+    openStatus(p, status) {
+        this.st = { show: true, order_no: p.order_no, status, note: status === 'open' ? '' : (p.note || ''), pro_ok: p.pro_ok, pro_plan: p.pro_plan };
     },
     blank() {
         return { id: null, past: false, filled: [], schedule_date: cfg.defaultDate, machine_id: '', order_no: '', customer: '', material_code: '', ps: '', spec: '',
-            diameter_mm: '', thickness_mm: '', length_mm: '', std_per_hour: '', material_lt: '', planned_qty: '', planned_kg: '', setup_time: '', work_time: '', remarks: '', total_hours: '' };
+            diameter_mm: '', thickness_mm: '', length_mm: '', std_per_hour: '', material_lt: '', planned_qty: '', daily_planned_qty: '', planned_kg: '', setup_time: '', work_time: '', remarks: '', total_hours: '',
+            ppic_status: '', size_code: '', running_hours: '', start_hour: '', stop_hour: '' };
     },
     /* Gagal simpan (validasi server) → form dibuka lagi dengan isian terakhir */
     init() {
@@ -1756,7 +2197,8 @@ Alpine.data('productionForm', (cfg) => ({
             operator_name: p?.operator_name || '',
             items: (p?.items || []).map(it => ({ ...this.newItem(), ...it, open: false, auto_time: false })),
         });
-        this.f.items = this.f.items.map(it => ({ ...this.newItem(), ...it }));
+        // draft / form lama belum punya isian tindak lanjut downtime: dilengkapi default kosong
+        this.f.items = this.f.items.map(it => ({ ...this.newItem(), ...it, problems: (it.problems || []).map(p => ({ ...this.newProblem(p.kind), ...p })) }));
         this.lockFixedArea();
         this.refreshDraftTimes(this.f.items, 'planned_start');
         if (!this.f.items.length) this.addItem();
@@ -1766,8 +2208,13 @@ Alpine.data('productionForm', (cfg) => ({
     newItem(prev = null) {
         return { machine_type: prev?.machine_type || '', machine_id: prev?.machine_id || '', order_no: '', dimension: '', planned_start: wibTime(), auto_time: true, planned_qty: '',
             working_minutes: '', cutting_minutes: '', std_output: '', act_output: '',
-            ok_qty: '', second_grade_qty: '', reject_reason: '', nc_qty: '', nc_reason: '', note: '', problems: [], photos: [], open: true };
+            ok_qty: '', second_grade_qty: '', reject_reason: '', nc_qty: '', nc_reason: '', note: '', problems: [], photos: [], kept_options: [], open: true };
     },
+    /* Root cause, tindakan perbaikan, PIC & status hanya dipakai bila downtime >= cfg.followUpMinutes (lihat needsFollowUp) */
+    newProblem(kind) { return { kind, option_id: '', other_text: '', minutes: '', root_cause: '', corrective_action: '', pic: '', status: '', photos: [] }; },
+    /* Downtime (bukan Set Up / Bongkar) selama cfg.followUpMinutes menit ke atas wajib diisi tindak lanjutnya. Sama dengan KaruFormService::needsFollowUp */
+    needsFollowUp(p) { return p.kind === 'dt' && p.minutes !== '' && p.minutes !== null && Number(p.minutes) >= this.cfg.followUpMinutes; },
+    dtTypeLabel(t) { return { planned: 'Planned DT', unplanned: 'Unplanned DT' }[t] || ''; },
     addItem() {
         const prev = this.f.items[this.f.items.length - 1];
         this.f.items.forEach(i => i.open = false);
@@ -1790,7 +2237,7 @@ Alpine.data('productionForm', (cfg) => ({
         if (r.fill_qty !== null && r.fill_qty !== undefined) it.planned_qty = r.fill_qty;
         // std output (pcs/jam) dari kolom STD PC/JAM schedule; kosong di schedule = diisi karu sendiri
         if (r.std_per_hour) it.std_output = r.std_per_hour;
-        it.schedule = { date: r.date, customer: r.customer, pro_ok: r.pro_ok, pro_plan: r.pro_plan, remaining: r.remaining, last: r.last };
+        it.schedule = { date: r.date, customer: r.customer, pro_ok: r.pro_ok, pro_used: r.pro_used, pro_plan: r.pro_plan, remaining: r.remaining, last: r.last };
     },
     /* Mesin di area form (lihat machineInArea), disaring per jenis mesin */
     machinesFor(it) {
@@ -1853,8 +2300,14 @@ Alpine.data('productionForm', (cfg) => ({
         if (it.machine_id && !this.machinesFor(it).some(m => String(m.id) === String(it.machine_id))) it.machine_id = '';
         this.fixProblems(it);
     },
+    /*
+     * DT: Mesin Laser & EXS (Swaging) hanya memakai daftarnya sendiri; pilihan tanpa jenis mesin = "Mesin lainnya" saja.
+     * Pilihan yang sudah tersimpan di form lama (kept_options: nonaktif / jenis mesin lain) tetap ikut supaya tidak hilang saat edit.
+     */
     problemOptions(it, kind) {
-        return kind === 'dt' ? this.opts('dt').filter(o => !o.type || o.type === (it.machine_type || 'umum')) : this.opts(kind);
+        const list = kind === 'dt' ? this.opts('dt').filter(o => (o.type || 'umum') === (it.machine_type || 'umum')) : this.opts(kind);
+        const kept = (it.kept_options || []).filter(o => o.group === kind && !list.some(x => x.id === o.id));
+        return kept.length ? [...list, ...kept] : list;
     },
     kindLabel(kind) { return { setup: 'SET UP', bongkar: 'BONGKAR', dt: 'DT' }[kind] || 'DT'; },
     problemLabel(it, p) {
@@ -1871,7 +2324,7 @@ Alpine.data('productionForm', (cfg) => ({
             if (p.option_id && p.option_id !== 'other' && !this.problemOptions(it, p.kind).some(o => String(o.id) === String(p.option_id))) p.option_id = '';
         });
     },
-    addProblem(it, kind) { it.problems.push({ kind, option_id: '', other_text: '', minutes: '' }); },
+    addProblem(it, kind) { it.problems.push(this.newProblem(kind)); },
     /* Placeholder menit: tunjukkan sisa jatah supaya karu tahu maksimal yang bisa diisi */
     minutesHint(it, p) {
         const spare = this.spareMinutes(it);
@@ -1915,7 +2368,11 @@ Alpine.data('productionForm', (cfg) => ({
                 nc_qty: this.clean(it.nc_qty), nc_reason: this.hasNc(it) ? this.clean((it.nc_reason || '').trim()) : null,
                 note: this.clean((it.note || '').trim()),
                 problems: it.problems.map(p => ({ kind: p.kind, option_id: this.optVal(p.option_id),
-                    other_text: p.option_id === 'other' ? this.clean(p.other_text) : null, minutes: this.clean(p.minutes) })),
+                    other_text: p.option_id === 'other' ? this.clean(p.other_text) : null, minutes: this.clean(p.minutes),
+                    ...(this.needsFollowUp(p) ? {
+                        root_cause: this.clean((p.root_cause || '').trim()), corrective_action: this.clean((p.corrective_action || '').trim()),
+                        pic: this.clean((p.pic || '').trim()), status: this.clean(p.status), attachments: (p.photos || []).filter(x => x.id).map(x => x.id),
+                    } : {}) })),
                 attachments: it.photos.filter(x => x.id).map(x => x.id),
             })),
         }).then(() => this.f.items.forEach((it, i) => { if (this.hasErr('items.' + i)) it.open = true; }));

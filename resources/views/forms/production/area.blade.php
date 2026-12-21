@@ -17,7 +17,7 @@
                 <div class="text-[12px]" style="color:var(--muted)">Form Rekapan</div>
                 <div class="text-[18px] font-semibold mt-0.5">{{ $areaName }} · {{ $date->translatedFormat('l, d F Y') }}</div>
                 <div class="text-[13px] mt-0.5" style="color:var(--ink-2)">
-                    {{ $forms->count() }} form · {{ $forms->sum(fn ($f) => $f->items->count()) }} PRO · Hasil OK {{ $n($forms->sum(fn ($f) => $f->items->sum('ok_qty'))) }} pcs ·
+                    {{ $forms->count() }} form · {{ $forms->sum(fn ($f) => $f->items->count()) }} PRO · Qty planning {{ $n(\App\Models\ProductionForm::plannedQtyOncePerPro($forms->flatMap->items)) }} pcs · Hasil OK {{ $n($forms->sum(fn ($f) => $f->items->sum('ok_qty'))) }} pcs ·
                     DT {{ $n($allProblems->where('kind', 'dt')->sum('minutes')) }} mnt
                 </div>
             </div>
@@ -71,7 +71,7 @@
                         <th>Shift</th>
                         @if ($isAdmin)<th>Karu</th>@endif
                         <th>Mesin · PRO · Material</th>
-                        <th class="num">Hasil OK</th><th class="num">Set up</th><th class="num">Bongkar + DT</th><th class="text-center">DT</th><th class="text-center">Cutting time</th><th class="num">Foto</th>
+                        <th class="num">Qty planning</th><th class="num">Hasil OK</th><th class="num">Set up</th><th class="num">Bongkar + DT</th><th class="text-center">DT</th><th class="text-center">Cutting time</th><th class="num">Foto</th>
                         @if ($isAdmin)<th>Diinput</th><th>Terakhir diedit</th>@endif
                         <th></th>
                     </tr></thead>
@@ -85,7 +85,8 @@
                             $photos = $form->items->sum('attachments_count');
                             $pros = $form->items->map(fn ($i) => trim(($i->machine?->code ?? '-').($i->order_no ? ' · '.$i->order_no : '')));
                             $mats = $form->items->map(fn ($i) => $materials[$i->order_no] ?? null)->filter()->unique()->values();
-                            $search = mb_strtolower(implode(' ', ['shift '.$form->shift, $form->user?->name, $form->substituteLabel(), $form->operator_name, $pros->join(' '), $mats->join(' ')]));
+                            $manualPros = $form->items->where('pro_manual', true)->map(fn ($i) => ($i->machine?->code ?? '-').' · '.$i->order_no)->values();
+                            $search = mb_strtolower(implode(' ', ['shift '.$form->shift, $form->user?->name, $form->substituteLabel(), $form->operator_name, $pros->join(' '), $mats->join(' '), $manualPros->isNotEmpty() ? 'pro manual' : '']));
                         @endphp
                         <tr data-id="{{ $form->id }}" data-search="{{ $search }}" x-show="hit($el)">
                             @if ($editableIds->isNotEmpty())
@@ -99,7 +100,9 @@
                                 <span title="{{ $pros->join(', ') }}">{{ $pros->take(3)->join(', ') }}{{ $pros->count() > 3 ? ' +'.($pros->count() - 3) : '' }}</span>
                                 <span class="block text-[11.5px]" style="color:var(--muted)">{{ $form->items->count() }} PRO · Material: {{ $mats->isNotEmpty() ? $mats->take(2)->join(', ').($mats->count() > 2 ? ' +'.($mats->count() - 2) : '') : '–' }}</span>
                                 <span class="block text-[11.5px]" style="color:var(--muted)">Operator: {{ $form->operator_name ?: '–' }}</span>
+                                @if ($manualPros->isNotEmpty())<span class="chip chip-warn !text-[11px] mt-1" title="PRO diketik manual oleh karu, tidak ada di Jadwal Produksi saat disimpan: {{ $manualPros->join(', ') }}">{{ $manualPros->count() }} PRO manual</span>@endif
                             </td>
+                            <td class="num">{{ ($plan = \App\Models\ProductionForm::plannedQtyOncePerPro($form->items)) ? $n($plan) : '–' }}</td>
                             <td class="num">{{ $n($form->items->sum('ok_qty')) }}</td>
                             <td class="num">{{ $su ? $n($su).' mnt' : '–' }}</td>
                             <td class="num">{{ $dt ? $n($dt).' mnt' : '–' }}</td>

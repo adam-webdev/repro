@@ -17,6 +17,9 @@ class ProductionSchedule extends Model
 
     protected $guarded = [];
 
+    /** Status PRO di file schedule PPIC (kolom STATUS); hanya info, status PRO aplikasi tetap ditutup supervisor. */
+    public const PPIC_STATUSES = ['OPEN', 'CLOSE'];
+
     protected $casts = [
         'schedule_date' => 'date',
         'start_at' => 'datetime',
@@ -27,6 +30,9 @@ class ProductionSchedule extends Model
         'setup_time' => 'float',
         'work_time' => 'float',
         'total_hours' => 'float',
+        'running_hours' => 'float',
+        'start_hour' => 'float',
+        'stop_hour' => 'float',
     ];
 
     /** Disimpan tanggal saja (tanpa jam) supaya filter rentang tanggal tepat di semua database. */

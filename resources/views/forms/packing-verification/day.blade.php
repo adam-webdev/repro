@@ -15,6 +15,7 @@
             </div>
             <div class="flex flex-wrap gap-2">
                 <a href="{{ route('forms.production.day', $date->toDateString()) }}" class="btn"><x-icon name="arrow-left" :size="16" />Pilih area</a>
+                @include('forms._karu_filter')
                 @if ($forms->isNotEmpty() && auth()->user()->hasRole('produksi'))
                     <a href="{{ route('forms.packing-verification.day-export', $date->toDateString()) }}" class="btn"><x-icon name="download" :size="16" />Export PRD/PP/27</a>
                 @endif
@@ -39,7 +40,7 @@
         @endif
         @if ($forms->isEmpty())
             <div class="card-pad text-center py-12">
-                <div class="text-[15px] font-semibold">Belum ada verifikasi packing pada tanggal ini</div>
+                <div class="text-[15px] font-semibold">{{ $karu !== '' ? 'Tidak ada verifikasi packing dari karu "'.$karu.'" pada tanggal ini' : 'Belum ada verifikasi packing pada tanggal ini' }}</div>
             </div>
         @else
             <div class="card-pad !py-3 flex flex-wrap items-center justify-between gap-2 border-b" style="border-color:var(--border)">

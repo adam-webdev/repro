@@ -32,6 +32,27 @@ class Machine extends Model
         return array_column(config('production.process_machines'), 'type');
     }
 
+    /**
+     * Boleh satu PRO dikerjakan di mesin-mesin ini pada hari yang sama? Satu mesin selalu boleh; lebih dari satu hanya bila
+     * jumlahnya tidak melebihi production.shared_pro_machines.max dan semuanya satu kelompok (mis. CUTC-522 & CUTC-525, sesama Swaging).
+     *
+     * @param  iterable<object{code: string, type: ?string}>  $machines  mesin berbeda yang memakai PRO itu
+     */
+    public static function canShareOrder(iterable $machines): bool
+    {
+        $machines = collect($machines)->unique('code');
+        if ($machines->count() <= 1) {
+            return true;
+        }
+        if ($machines->count() > config('production.shared_pro_machines.max')) {
+            return false;
+        }
+
+        return collect(config('production.shared_pro_machines.groups'))->contains(fn (array $group) => $machines->every(
+            fn ($m) => in_array($m->code, $group['codes'] ?? [], true) || in_array($m->type, $group['types'] ?? [], true)
+        ));
+    }
+
     /** Jenis mesin untuk form karu: laser | exs | umum (dari awalan kode). */
     public static function formType(string $code): string
     {

@@ -29,13 +29,17 @@ class RepairReportController extends Controller
     {
         $date = $this->parseDate($date);
         $user = $request->user();
+        $all = RepairReport::query()->whereDate('form_date', $date)
+            ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
+            ->with(['user', 'substituteFor', 'items.customer', 'ncrs', 'machine:id,code'])
+            ->orderBy('shift')->orderBy('start_time')->orderBy('id')->get();
+        $karu = $user->role === 'karu' ? '' : trim((string) $request->query('karu'));
 
         return view('forms.repair.day', [
             'date' => Carbon::parse($date),
-            'reports' => RepairReport::query()->whereDate('form_date', $date)
-                ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
-                ->with(['user', 'substituteFor', 'items.customer', 'ncrs', 'machine:id,code'])
-                ->orderBy('shift')->orderBy('start_time')->orderBy('id')->get(),
+            'reports' => KaruFormService::filterByKaru($all, $karu),
+            'karu' => $karu,
+            'karuNames' => KaruFormService::karuNames($all),
             'canCreate' => $user->hasRole('karu'),
         ]);
     }

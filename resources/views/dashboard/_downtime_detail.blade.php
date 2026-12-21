@@ -1,32 +1,37 @@
 {{--
     Rincian Set Up / Downtime. $anchor = letak panel (trend / pareto / machine), $s = state Alpine panel:
-    dt = muncul saat grafik tren / donat / pareto diklik; dm = di bawah Cutting time per mesin, selalu tampil
-    (semua mesin terfilter, atau satu mesin yang batangnya diklik + tombol kembali).
+    dt = muncul saat grafik tren / donat / pareto diklik; dm = di bawah Cutting time per mesin, judulnya selalu tampil
+    dan isinya bisa disembunyikan / ditampilkan (terbuka sendiri saat batang mesin diklik).
 --}}
 @php($s = $s ?? 'dt')
 <div id="dt-detail-{{ $anchor }}" class="card" x-show="{{ $s }}.open && {{ $s }}.anchor === '{{ $anchor }}'" x-cloak>
-    <div class="card-pad !pb-3 flex flex-wrap items-start gap-3 border-b" style="border-color:var(--border)">
+    <div class="card-pad !pb-3 flex flex-wrap items-start gap-3" :class="!{{ $s }}.collapsed && 'border-b'" style="border-color:var(--border)">
         <span class="w-3 h-3 rounded-full mt-1.5 shrink-0" :style="'background:' + {{ $s }}.color"></span>
         <div class="min-w-0 flex-1">
             <div class="card-title" x-text="dtTitle({{ $s }})"></div>
             <div class="card-sub" x-show="{{ $s }}.data" x-text="dtSub({{ $s }})"></div>
         </div>
         @if ($anchor === 'machine')
-            <button type="button" class="btn !h-8" x-show="{{ $s }}.machine" @click="openDowntime({{ $s }}.key, { anchor: 'machine', scroll: false })">
+            <button type="button" class="btn !h-8" x-show="{{ $s }}.machine && !{{ $s }}.collapsed" @click="openDowntime({{ $s }}.key, { anchor: 'machine', scroll: false })">
                 <x-icon name="chevron-left" :size="15" />Kembali ke semua mesin terfilter
             </button>
         @endif
-        <div class="seg" x-show="!{{ $s }}.reason">
+        <div class="seg" x-show="!{{ $s }}.reason && !{{ $s }}.collapsed">
             <template x-for="c in [{ key: 'setup', name: 'Set Up' }, { key: 'downtime', name: 'Downtime' }]" :key="c.key">
                 <button type="button" :class="{{ $s }}.key === c.key && 'on'" @click="openDowntime(c.key, { bucket: {{ $s }}.bucket, machine: {{ $s }}.machine, anchor: {{ $s }}.anchor, scroll: false })" x-text="c.name"></button>
             </template>
         </div>
         <button type="button" class="btn !h-8" x-show="{{ $s }}.bucket" @click="openDowntime({{ $s }}.key, { machine: {{ $s }}.machine, reason: {{ $s }}.reason, anchor: {{ $s }}.anchor, scroll: false })">Seluruh periode</button>
-        @unless ($anchor === 'machine')
+        @if ($anchor === 'machine')
+            <button type="button" class="btn !h-8" @click="{{ $s }}.collapsed = !{{ $s }}.collapsed" :aria-expanded="!{{ $s }}.collapsed">
+                <span x-text="{{ $s }}.collapsed ? 'Tampilkan rincian' : 'Sembunyikan'"></span>
+                <x-icon name="chevron-down" :size="15" class="transition-transform" ::class="!{{ $s }}.collapsed && 'rotate-180'" />
+            </button>
+        @else
             <button type="button" class="icon-btn" @click="{{ $s }}.open = false" aria-label="Tutup rincian"><x-icon name="x" :size="16" /></button>
-        @endunless
+        @endif
     </div>
-    <div class="card-pad">
+    <div class="card-pad" x-show="!{{ $s }}.collapsed">
         <div x-show="{{ $s }}.loading" class="text-[13px]" style="color:var(--muted)">Memuat rincian…</div>
         <div x-show="!{{ $s }}.loading && {{ $s }}.data && !{{ $s }}.data.reasons.length" class="text-[13px]" style="color:var(--muted)">Tidak ada catatan untuk periode ini.</div>
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-5" x-show="!{{ $s }}.loading && {{ $s }}.data?.reasons.length">

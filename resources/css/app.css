@@ -103,6 +103,7 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     .btn-danger { color: var(--st-crit); }
     .btn-danger:hover { border-color: var(--st-crit); background: var(--surface); }
     .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-mini { height: 26px; padding: 0 8px; gap: 4px; font-size: 12px; border-radius: 6px; }
 
     .icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 8px; color: var(--ink-2);
         transition: background .12s, color .12s; }
@@ -152,6 +153,29 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     .chip-info::before { background: var(--st-info); }
     .chip-crit { color: var(--ink); }
     .chip-muted { background: var(--surface-2); border-color: transparent; }
+
+    /* progress PRO di schedule: balok terisi sesuai Hasil OK ÷ planning */
+    .pro-progress { display: grid; gap: 4px; min-width: 150px; }
+    .pro-bar { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+    .pro-bar > span { display: block; height: 100%; border-radius: inherit; }
+    .dt-dot { width: 9px; height: 9px; border-radius: 999px; flex: none; }
+    /* tabel belang (Performance Mesin) & baris total tahun */
+    .tbl-striped tbody tr:nth-child(even) td { background: var(--surface-2); }
+    .tbl-striped tbody tr:hover td { background: var(--hover); }
+    .tbl-compact th { padding: 7px 10px; position: sticky; top: 0; z-index: 1; background: var(--surface); }
+    .tbl-compact td { padding: 6px 10px; font-size: 12.5px; }
+    .tbl-striped tbody tr.perf-total td { font-weight: 600; background: var(--ink); color: var(--surface); }
+    .full-btn { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 7px; color: var(--muted); flex-shrink: 0; }
+    .full-btn:hover { background: var(--surface-2); color: var(--ink); }
+    .perf-section.perf-full { position: fixed; inset: 12px; z-index: 70; overflow: auto; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+    .perf-backdrop { position: fixed; inset: 0; z-index: 69; background: rgba(0,0,0,.55); }
+    /* tabel Total jam downtime tertinggi: baris tipe DT di bawah nama */
+    .tt-table thead th { position: static; }
+    /* baris tipe DT paling atas: blok berwarna per kelompok kolom (Unplanned / Planned), dipisah garis putih */
+    .tt-table th.tt-type { font-size: 12px; font-weight: 700; letter-spacing: .02em; color: #fff; padding-top: 7px; padding-bottom: 7px; border-left: 2px solid var(--surface); border-right: 2px solid var(--surface); }
+    .tt-table th.tt-planned { background: var(--st-info); }
+    .tt-table th.tt-unplanned { background: var(--st-crit); }
+    .tt-table th.tt-corner { background: transparent; }
 
     /* running jam & terakhir pengecekan (kartu area dan detail form karu); angka biru tabular supaya tidak bergeser tiap detik */
     /* kamera di dalam halaman (foto bukti) */
@@ -347,8 +371,8 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
 
     /* Dashboard › Downtime: kartu sorotan evaluasi & bar % kelompok */
     .ev-high { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; text-align: left; min-width: 0;
-        border: 1px solid var(--border); border-left: 3px solid var(--tone); background: var(--surface-2); transition: border-color .12s; }
-    .ev-high:not(:disabled):hover { border-color: var(--tone); }
+        border: 1px solid var(--border); background: var(--surface); transition: border-color .12s, background .12s; }
+    .ev-high:not(:disabled):hover { border-color: var(--ink-2); background: var(--hover); }
     .ev-high:disabled { cursor: default; opacity: .7; }
     .ev-high-label { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
     .ev-high-name { font-size: 14px; font-weight: 650; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -433,6 +457,8 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
 /* tombol perbesar grafik & mode layar penuh (satu grafik memenuhi layar, tekan lagi / Esc untuk kembali) */
 .md-full-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--md-muted); flex-shrink: 0; }
 .md-full-btn:hover { background: var(--md-soft); color: var(--md-ink); }
+.md-toggle { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 600; color: var(--md-ink); background: var(--md-soft); }
+.md-toggle:hover { filter: brightness(.96); }
 .md-tile.md-full { position: fixed; inset: 12px; z-index: 70; overflow: auto; padding: 14px 16px; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
 .md-full-backdrop { position: fixed; inset: 0; z-index: 69; background: rgba(0,0,0,.55); }
 .md-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 700;
@@ -461,6 +487,20 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     background: #ecfdf5; color: #065f46; text-align: left; cursor: pointer; }
 .md-card .md-pro-ico { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 999px; background: var(--md-teal); color: var(--md-teal-ink); flex-shrink: 0; }
 .md-card .md-pro-title { font-size: 12.5px; font-weight: 800; }
+/* Kartu mesin Monitoring Karu: downtime panjang (root cause, tindakan perbaikan, status, PIC, foto) */
+.md-card .md-fu { border-top: 2px solid var(--md-teal); }
+.md-card .md-fu-head { background: #fde68a; color: #78350f; font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .03em; padding: 4px 6px; }
+.md-card .md-fu-item { padding: 6px; border-top: 1px solid #e5e7eb; font-size: 11.5px; }
+.md-card .md-fu-name { font-weight: 700; text-transform: uppercase; font-size: 10.5px; }
+.md-card .md-fu-meta { color: #6b7280; font-size: 10.5px; }
+.md-card .md-fu-status { flex-shrink: 0; border-radius: 4px; padding: 1px 6px; font-size: 10px; font-weight: 800; color: #fff; }
+.md-card .md-fu-status.is-open { background: #dc2626; }
+.md-card .md-fu-status.is-close { background: #16a34a; }
+.md-card .md-fu-grid { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 2px 8px; margin-top: 4px; }
+.md-card .md-fu-grid dt { color: #6b7280; font-size: 10.5px; }
+.md-card .md-fu-grid dd { margin: 0; overflow-wrap: anywhere; }
+.md-card .md-fu-photo { display: block; width: 40px; height: 40px; border-radius: 4px; overflow: hidden; border: 1px solid #e5e7eb; }
+.md-card .md-fu-photo img { width: 100%; height: 100%; object-fit: cover; }
 .md-card .md-pro-sub { font-size: 11px; font-weight: 500; color: #047857; opacity: .85; }
 .md-card .md-pro-go { display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px 4px 10px; border-radius: 999px; background: #fff;
     border: 1px solid #a7f3d0; font-size: 11.5px; font-weight: 700; color: #047857; flex-shrink: 0; }
@@ -528,3 +568,8 @@ body { font-family: var(--font-sans); font-size: 14px; -webkit-font-smoothing: a
     .login-hero-img, .login-panel > div:first-child { animation: none; }
 }
 [data-theme="dark"] .login-input:not(:focus) { border-color: var(--border); }
+
+/* Tombol filter nama karu (Verifikasi Packing / Repair): merah logo saat filter aktif */
+.karu-filter-btn { position: relative; }
+.karu-filter-btn.is-active { color: var(--brand); border-color: var(--brand); background: var(--brand-soft); font-weight: 600; }
+.karu-filter-dot { position: absolute; top: -3px; right: -3px; width: 9px; height: 9px; border-radius: 999px; background: var(--brand); box-shadow: 0 0 0 2px var(--surface); }

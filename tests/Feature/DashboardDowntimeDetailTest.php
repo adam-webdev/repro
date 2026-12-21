@@ -67,13 +67,12 @@ class DashboardDowntimeDetailTest extends TestCase
         $this->assertSame(['Ganti Panjang'], array_column($d['reasons'], 'name'));
     }
 
-    public function test_dashboard_is_split_into_production_quality_and_downtime_pages(): void
+    public function test_dashboard_has_production_with_quality_and_cutting_time_downtime_and_a_qir_page(): void
     {
         $user = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
 
         $pages = [
             'production' => ['/', 'Dashboard · Production'],
-            'quality' => ['/dashboard/quality', 'Dashboard · Quality'],
             'downtime' => ['/dashboard/downtime', 'Dashboard · Downtime'],
         ];
         $cards = [];
@@ -84,20 +83,31 @@ class DashboardDowntimeDetailTest extends TestCase
             $cards[$page] = array_merge($charts[1], array_map('trim', $titles[1]));
         }
 
-        $this->assertSame(['ch-production', 'ch-shift', 'ch-area', 'ch-customers'], array_values(array_filter($cards['production'], fn ($c) => str_starts_with($c, 'ch-'))));
+        // Production: hasil, grafik kualitas, lalu cutting time per mesin
+        $this->assertSame(
+            ['ch-production', 'ch-shift', 'ch-area', 'ch-customers', 'ch-yield', 'ch-defect-pareto', 'ch-nc', 'ch-cutting-machine'],
+            array_values(array_filter($cards['production'], fn ($c) => str_starts_with($c, 'ch-'))),
+        );
         $this->assertContains('Produktivitas per mesin', $cards['production']);
-        $this->assertSame(['ch-yield', 'ch-defect-pareto', 'ch-nc'], array_values(array_filter($cards['quality'], fn ($c) => str_starts_with($c, 'ch-'))));
-        $this->assertContains('Tren kualitas', $cards['quality']);
-        $this->assertContains('Kualitas per mesin', $cards['quality']);
-        $this->assertContains('ch-downtime-freq', $cards['downtime']);
-        $this->assertContains('ch-cutting-machine', $cards['downtime']);
+        $this->assertContains('Kualitas per mesin', $cards['production']);
+        $this->assertContains('Tren Kualitas', $cards['production']);
+        // Downtime: tinggal Set Up & Downtime
+        $this->assertSame(
+            ['ch-downtime-trend', 'ch-downtime-cat', 'ch-downtime-type', 'ch-downtime-pareto', 'ch-downtime-freq', 'ch-downtime-top'],
+            array_values(array_filter($cards['downtime'], fn ($c) => str_starts_with($c, 'ch-'))),
+        );
         $this->assertContains('Evaluasi Set Up &amp; Downtime', $cards['downtime']);
         // tidak ada kartu yang tampil di dua halaman
-        $this->assertSame([], array_values(array_intersect($cards['production'], $cards['quality'])));
         $this->assertSame([], array_values(array_intersect($cards['production'], $cards['downtime'])));
-        $this->assertSame([], array_values(array_intersect($cards['quality'], $cards['downtime'])));
-        // menu Dashboard punya 3 child
-        $this->actingAs($user)->get('/')->assertSeeInOrder(['Dashboard', route('dashboard'), 'Production', route('dashboard.quality'), 'Quality', route('dashboard.downtime'), 'Downtime']);
+
+        // Quality Issue (dulu QIR): halaman disiapkan tanpa grafik; link lama Quality diarahkan ke Production
+        $qir = $this->actingAs($user)->get('/dashboard/qir')->assertOk()->assertSee('Dashboard · Quality Issue')->getContent();
+        $this->assertStringNotContainsString('id="ch-', $qir);
+        $this->actingAs($user)->get('/dashboard/quality')->assertRedirect('/');
+
+        // menu Dashboard: Production, Downtime, Performance Mesin, Quality Issue
+        $this->actingAs($user)->get('/')->assertSeeInOrder(['Dashboard', route('dashboard'), 'Production', route('dashboard.downtime'), 'Downtime',
+            route('performance.index'), 'Performance Mesin', route('dashboard.qir'), 'Quality Issue']);
     }
 
     public function test_downtime_evaluation_lists_every_reason_with_hours_frequency_average_share_and_top_machines(): void
@@ -125,11 +135,98 @@ class DashboardDowntimeDetailTest extends TestCase
 
         $this->assertSame(['Tunggu Bahan', 'Cutting Macet', 'Seting Awal'], array_column($d, 'name'), 'urut jam terbesar');
         $this->assertSame([
-            'name' => 'Tunggu Bahan', 'category' => 'Downtime', 'category_key' => 'downtime', 'hours' => 3, 'occurrences' => 2,
+            'name' => 'Tunggu Bahan', 'category' => 'Downtime', 'category_key' => 'downtime', 'dt_type' => 'unplanned', 'hours' => 3, 'occurrences' => 2,
             'avg_minutes' => 90, 'share' => 75, 'machines' => [['code' => 'CUTP-508', 'hours' => 2, 'occurrences' => 1], ['code' => 'CUTP-505', 'hours' => 1, 'occurrences' => 1]],
         ], $d[0]);
         $this->assertSame([6, 10, 25], [$d[1]['occurrences'], $d[1]['avg_minutes'], $d[1]['share']]);
         $this->assertSame([2, 15, 100, 'setup'], [$d[2]['occurrences'], $d[2]['avg_minutes'], $d[2]['share'], $d[2]['category_key']], 'share dihitung per kelompok');
+    }
+
+    public function test_downtime_is_split_into_set_up_planned_and_unplanned_per_period(): void
+    {
+        $user = User::create(['name' => 'Admin', 'username' => 'adm1', 'password' => 'rahasia123', 'role' => 'produksi', 'is_active' => true]);
+        $machine = Machine::create(['code' => 'CUTP-508', 'type' => 'CUTP']);
+        $setup = DB::table('downtime_categories')->insertGetId(['key' => 'setup', 'name' => 'Set Up']);
+        $downtime = DB::table('downtime_categories')->insertGetId(['key' => 'downtime', 'name' => 'Downtime']);
+        $reason = fn (int $catId, string $name, string $type) => DB::table('downtime_reasons')
+            ->insertGetId(['downtime_category_id' => $catId, 'dt_type' => $type, 'key' => strtolower($name), 'name' => $name]);
+        $awal = $reason($setup, 'Seting Awal', 'setup');
+        $pahat = $reason($downtime, 'P Horizontal', 'planned');
+        $mtc = $reason($downtime, 'Tunggu MTC', 'unplanned');
+        $row = fn (string $date, int $reasonId, int $catId, int $minutes) => DB::table('daily_downtime_summaries')->insert([
+            'production_date' => $date, 'shift' => 1, 'machine_id' => $machine->id, 'downtime_reason_id' => $reasonId,
+            'downtime_category_id' => $catId, 'minutes' => $minutes, 'occurrences' => 1,
+        ]);
+        $row('2026-11-05', $awal, $setup, 60);
+        $row('2026-11-05', $pahat, $downtime, 30);
+        $row('2026-11-05', $mtc, $downtime, 90);
+        $row('2026-11-06', $mtc, $downtime, 120);
+        DB::table('daily_machine_summaries')->insert([
+            ['production_date' => '2026-11-05', 'shift' => 1, 'machine_id' => $machine->id, 'working_minutes' => 600],
+            ['production_date' => '2026-11-06', 'shift' => 1, 'machine_id' => $machine->id, 'working_minutes' => 600],
+        ]);
+
+        $d = $this->actingAs($user)->getJson('/dashboard/data?from=2026-11-01&to=2026-11-06&period=day')->assertOk()->json('downtime_type');
+
+        $this->assertSame(['2026-11-05', '2026-11-06'], $d['periods']);
+        $this->assertSame([
+            ['setup', 'Set Up', [1, 0], 1, 5],
+            ['planned', 'Planned DT', [0.5, 0], 0.5, 2.5],
+            ['unplanned', 'Unplanned DT', [1.5, 2], 3.5, 17.5],
+        ], array_map(fn ($s) => [$s['key'], $s['name'], $s['data'], $s['hours'], $s['pct']], $d['series']), '% = jam tipe ÷ 20 jam kerja');
+    }
+
+    public function test_top_downtime_per_machine_type_and_month_and_planned_unplanned_per_machine_type(): void
+    {
+        $user = User::create(['name' => 'Admin', 'username' => 'adm1', 'password' => 'rahasia123', 'role' => 'produksi', 'is_active' => true]);
+        $haven = Machine::create(['code' => 'CUTP-508', 'type' => 'CUTP']);
+        $laser = Machine::create(['code' => 'CUTL-501', 'type' => 'CUTL']);
+        $setup = DB::table('downtime_categories')->insertGetId(['key' => 'setup', 'name' => 'Set Up']);
+        $downtime = DB::table('downtime_categories')->insertGetId(['key' => 'downtime', 'name' => 'Downtime']);
+        $reason = fn (int $catId, string $name, string $type) => DB::table('downtime_reasons')
+            ->insertGetId(['downtime_category_id' => $catId, 'dt_type' => $type, 'key' => strtolower($name), 'name' => $name]);
+        $awal = $reason($setup, 'Seting Awal', 'setup');
+        $verif = $reason($downtime, 'Verifikasi LT', 'planned');
+        $rusak = $reason($downtime, 'Komponen Rusak', 'unplanned');
+        $row = fn (string $date, Machine $m, int $reasonId, int $catId, int $minutes) => DB::table('daily_downtime_summaries')->insert([
+            'production_date' => $date, 'shift' => 1, 'machine_id' => $m->id, 'downtime_reason_id' => $reasonId,
+            'downtime_category_id' => $catId, 'minutes' => $minutes, 'occurrences' => 1,
+        ]);
+        $row('2026-07-10', $haven, $rusak, $downtime, 600);
+        $row('2026-08-10', $haven, $rusak, $downtime, 300);
+        $row('2026-08-11', $haven, $verif, $downtime, 480);
+        $row('2026-08-11', $haven, $awal, $setup, 900);       // Set Up tidak ikut
+        $row('2026-08-11', $laser, $verif, $downtime, 6000);  // jenis mesin lain tidak ikut
+        $row('2026-06-30', $haven, $verif, $downtime, 6000);  // di luar rentang bulan
+
+        $d = $this->actingAs($user)->getJson('/dashboard/downtime-top?process=haven&from=2026-07&to=2026-08')->assertOk()->json();
+
+        $this->assertSame(['Haven', '2026-07', '2026-08', ['2026-07', '2026-08']], [$d['label'], $d['from'], $d['to'], $d['months']]);
+        $this->assertSame([
+            ['name' => 'Komponen Rusak', 'dt_type' => 'unplanned', 'hours' => 15, 'data' => [10, 5]],
+            ['name' => 'Verifikasi LT', 'dt_type' => 'planned', 'hours' => 8, 'data' => [0, 8]],
+        ], $d['reasons']);
+        // tanpa bulan: 5 bulan terakhir yang ada datanya
+        $default = $this->actingAs($user)->getJson('/dashboard/downtime-top?process=haven')->assertOk()->json();
+        $this->assertSame(['2026-04', '2026-08'], [$default['from'], $default['to']]);
+        $this->actingAs($user)->getJson('/dashboard/downtime-top?process=horizon')->assertStatus(422);
+
+        // Planned vs Unplanned untuk Laser saja, walau filter utama semua mesin
+        $t = $this->actingAs($user)->getJson('/dashboard/downtime-type?from=2026-08-01&to=2026-08-31&period=day&type_process=laser')->assertOk()->json('downtime_type');
+        $this->assertSame([0, 100, 0], array_column($t['series'], 'hours'), 'Set Up, Planned, Unplanned');
+    }
+
+    public function test_dt_types_follow_the_production_list(): void
+    {
+        $this->seed();
+
+        $types = DB::table('downtime_reasons')->pluck('dt_type', 'key');
+
+        $this->assertSame(
+            ['setup', 'planned', 'planned', 'planned', 'planned', 'unplanned', 'unplanned', 'unplanned'],
+            [$types['seting awal'], $types['p horizontal'], $types['preventive'], $types['tunggu kep qc verifikasi lt'], $types['5r'],
+                $types['tunggu mtc'], $types['meeting'], $types['seting cuting baret']],
+        );
     }
 
     public function test_dashboard_shows_cutting_time_composition_one_bar_per_area_and_reject_machines(): void

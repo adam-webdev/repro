@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Attachment;
 use App\Models\EvaluationCheck;
 use App\Models\PackingCheck;
+use App\Models\ProductionFormProblem;
 use App\Models\RepairReport;
 use Illuminate\Http\Request;
 
@@ -39,11 +40,12 @@ class AttachmentController extends Controller
     {
         $user = $request->user();
         // Karu: foto miliknya sendiri, foto form miliknya, atau foto Form Daily Supervisor / Packing / Repair (lembar digabung semua karu).
+        // Foto downtime panjang Form Rekapan tampil di Monitoring Karu, jadi boleh dibuka semua karu.
         // Foto MP Laporan Repair (Form Rekapan) hanya untuk karu pembuat laporan.
         if ($user->role === 'karu' && $attachment->user_id !== $user->id) {
             $parent = $attachment->attachable;
             $ownsParent = $parent instanceof RepairReport ? $parent->user_id === $user->id : $parent?->form?->user_id === $user->id;
-            abort_unless($parent instanceof EvaluationCheck || $parent instanceof PackingCheck || $ownsParent, 403);
+            abort_unless($parent instanceof EvaluationCheck || $parent instanceof PackingCheck || $parent instanceof ProductionFormProblem || $ownsParent, 403);
         }
         $disk = $attachment->storedOn();
         abort_unless($disk, 404);

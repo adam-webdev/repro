@@ -107,6 +107,14 @@ return [
         'downtime' => 'Downtime',
     ],
 
+    // Tipe DT (kolom downtime_reasons.dt_type): kelompok Set Up = "setup"; kolom Downtime di bawah ini = Planned DT,
+    // sisanya Unplanned DT. Sesuai daftar Kategori Downtime dari produksi (17 Des 2026).
+    'dt_types' => ['setup' => 'Set Up', 'planned' => 'Planned DT', 'unplanned' => 'Unplanned DT'],
+    'planned_downtimes' => [
+        'persiapan', 'g karpet', 'p horizontal', 'p vertical', 'p plan', 'p dalam', 'p luar', 'g gergaji',
+        'preventive', 'tunggu kep qc verifikasi lt', '5r',
+    ],
+
     // Kolom downtime di sheet DT: header (dinormalisasi) => [kelompok, nama kolom persis seperti di Excel, header kolom frekuensi (opsional)]
     // Nama ditampilkan sama dengan judul kolom Excel; hanya garis bawah (_) yang dibaca sebagai spasi.
     'downtimes' => [
@@ -183,6 +191,27 @@ return [
     | Opsi DT ditulis: label => key kolom DT di Excel (untuk dicocokkan dengan data import), null = tidak ada padanan.
     | Setiap dropdown otomatis punya opsi "Lainnya" (isi manual) di form.
     */
+    // 1 PRO hanya di 1 mesin per hari, kecuali kelompok mesin ini: boleh 1 PRO di 2 mesin dalam kelompok yang sama
+    // (pasangan Circle CUTC-522 & CUTC-525, dan sesama mesin Swaging). Dipakai import/edit schedule & form karu.
+    'shared_pro_machines' => [
+        'max' => 2,
+        'note' => 'kecuali CUTC-522 & CUTC-525, atau 2 mesin Swaging',
+        'groups' => [
+            ['codes' => ['CUTC-522', 'CUTC-525']],
+            ['types' => ['EXSW']],
+        ],
+    ],
+    // Halaman Dashboard › Performance Mesin: satu halaman per sheet Excel "GRF PERFORMANCE REPRO" (slug => [judul, jenis mesin]).
+    'performance' => [
+        'haven' => ['Haven', ['CUTP']],
+        'circle' => ['Circle', ['CUTC']],
+        'laser' => ['Laser', ['CUTL']],
+        'bandsaw' => ['Bandsaw', ['CUTS']],
+        'swaging' => ['Swaging', ['EXSW']],
+        'deburring' => ['Deburring', ['DEB']],
+        'endbrushing' => ['Endbrushing', ['EBR']],
+    ],
+
     // Filter "Proses" dashboard: nama proses => jenis mesin (kolom machines.type = awalan kode mesin)
     'processes' => [
         'Haven' => ['CUTP'],
@@ -202,6 +231,9 @@ return [
         'packing' => ['type' => 'M&P', 'label' => 'Mesin packing'],
         'repair' => ['type' => 'REP', 'label' => 'Mesin repair'],
     ],
+
+    // Downtime di Form Rekapan yang lamanya >= menit ini wajib diisi root cause, tindakan perbaikan, PIC & status (foto opsional)
+    'downtime_follow_up_minutes' => 30,
 
     'machine_types' => [
         'laser' => ['label' => 'Mesin Laser', 'prefixes' => ['CUTL']],
@@ -272,15 +304,29 @@ return [
                 'Pindah Ke Mesin Lain' => 'pindah ke mesin lain',
                 'Packing Inline' => null,
             ],
+            // Mesin Laser & Swaging (EXS) hanya memakai daftarnya sendiri (pilihan "umum" tidak muncul), revisi 20 Des 2026
             'laser' => [
-                'Ganti Gas' => null, 'Marking LT' => null, 'Charge Cekam' => null, 'Bersihkan Nozzle' => null,
-                'Seting Parameter' => null, 'Loader Error' => null, 'Repair Burry' => null, 'Pembersihan Lensa' => null,
+                'Ganti Gas' => null, 'Marking LT' => null, 'Packing' => null, 'Charge Cekam' => null, 'Bersihkan Nozzle' => null,
+                'Seting Parameter' => null, 'Loader Error' => null, 'Repair / Setting Burry' => null, 'Pembersihan Lensa' => null,
                 'Ganti Lensa' => null, 'Seting Bearing' => null, 'Setting Enginering' => null,
                 'Greasing Mesin Laser' => null, 'Pembuatan Sample' => null,
             ],
             'exs' => [
-                'Seting Coaxial Ekpand' => null, 'Seting Coaxial Swaging' => null, 'Bongkar/Pasang Dies' => null,
-                'Pembersihan Dies' => null, 'Repair Gosok Dies' => null,
+                'Seting Coaxial Ekpand' => null, 'Seting Coaxial Swaging' => null, 'Bongkar/Pasang Dies' => null, 'Seting Ulang Panjang' => null,
+                'Pembersihan Dies' => null, 'Repair Gosok Dies' => null, 'Pipa Nyangkut' => null,
+            ],
+        ],
+        // Kategori pilihan Downtime (form_options.dt_type) yang tidak terhubung ke kolom DT Excel; yang terhubung ikut tipe kolomnya.
+        // Pilihan yang tidak tercantum = belum ditentukan (diisi Admin di Data master › Downtime).
+        'dt_types' => [
+            'umum' => ['Briefing' => 'planned', 'Ganti Pahat Flank' => 'planned', 'Packing Inline' => 'unplanned'],
+            'laser' => [
+                'Ganti Gas' => 'planned', 'Marking LT' => 'planned', 'Packing' => 'planned', 'Charge Cekam' => 'planned', 'Bersihkan Nozzle' => 'planned',
+                'Seting Parameter' => 'planned', 'Loader Error' => 'unplanned', 'Repair / Setting Burry' => 'unplanned', 'Pembersihan Lensa' => 'planned',
+            ],
+            'exs' => [
+                'Seting Coaxial Ekpand' => 'unplanned', 'Seting Coaxial Swaging' => 'unplanned', 'Bongkar/Pasang Dies' => 'unplanned',
+                'Seting Ulang Panjang' => 'unplanned', 'Pembersihan Dies' => 'unplanned', 'Repair Gosok Dies' => 'unplanned', 'Pipa Nyangkut' => 'unplanned',
             ],
         ],
         'compliance' => [

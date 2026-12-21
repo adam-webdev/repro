@@ -4,6 +4,7 @@
         'filters' => $filters,
         'endpoint' => route('forms.monitoring.data'),
         'today' => now()->toDateString(),
+        'followUpMinutes' => \App\Services\KaruFormService::followUpMinutes(),
     ]))" x-init="init()" class="space-y-3">
 
     {{-- ===================== FILTER ===================== --}}
@@ -96,17 +97,19 @@
                     <span class="md-pill" x-text="'Actual / standart ' + groupShort()"></span>
                     <x-info-tip>
                         <ul>
-                            <li><b>Actual / Standart %</b> = (Act output ÷ Std output) × Cutting time %, per mesin</li>
+                            <li><b>Actual / Standart %</b> = Act output ÷ Std output × 100, per mesin</li>
                             <li><b>Act output</b> &amp; <b>Std output</b> = pcs/jam isian karu, dirata-rata tertimbang waktu kerja (hanya PRO yang punya keduanya)</li>
-                            <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100; Cutting time = Jam kerja − (Downtime + Set Up + Bongkar)</li>
+                            <li>Hijau ≥ 100%, kuning 90–99%, merah &lt; 90%</li>
+                            <li><b>Klik batang</b> untuk membuka rincian mesin itu di bawah</li>
                         </ul>
-                        <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin &amp; area bila dipilih) — isian Act output, Std output, Waktu kerja, menit Downtime / Set Up / Bongkar.</div>
+                        <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin &amp; area bila dipilih) — isian Act output, Std output &amp; Waktu kerja.</div>
                     </x-info-tip>
                         <button type="button" class="md-full-btn" @click="toggleFull('ch-md-actstd')" :title="full === 'ch-md-actstd' ? 'Kecilkan (Esc)' : 'Perbesar grafik'" :aria-label="full === 'ch-md-actstd' ? 'Kecilkan grafik' : 'Perbesar grafik ke layar penuh'">
                             <x-icon name="maximize-2" :size="16" x-show="full !== 'ch-md-actstd'" /><x-icon name="minimize-2" :size="16" x-show="full === 'ch-md-actstd'" x-cloak />
                         </button>
                 </span>
-                <div id="ch-md-actstd" class="mt-1 min-h-[200px]"></div>
+                <div id="ch-md-actstd" class="mt-1 min-h-[200px] cursor-pointer"></div>
+                <div class="text-[11.5px] text-center" style="color:var(--md-muted)" x-show="d?.machines.length">Klik batang mesin untuk melihat rinciannya</div>
             </div>
         </div>
 
@@ -123,6 +126,7 @@
                                 <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100</li>
                                 <li><b>DT &amp; SU rate %</b> = (Downtime + Set Up + Bongkar) ÷ Jam kerja × 100. DT = downtime, SU = set up; makin kecil makin bagus.</li>
                                 <li><b>Angka besar</b> = total pcs semua mesin</li>
+                                <li><b>Klik batang</b> untuk membuka rincian mesin itu di bawah</li>
                             </ul>
                             <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih) — isian Hasil OK / Reject / NC, Waktu kerja, menit Downtime, Set Up &amp; Bongkar.</div>
                         </x-info-tip>
@@ -132,7 +136,8 @@
                     </span>
                     <div class="md-big" style="color:var(--md-teal)" x-text="d ? num(d.kpi.total_pc) : '—'"></div>
                 </div>
-                <div id="ch-md-production" class="mt-1 min-h-[300px]"></div>
+                <div id="ch-md-production" class="mt-1 min-h-[300px] cursor-pointer"></div>
+                <div class="text-[11.5px] text-center" style="color:var(--md-muted)" x-show="d?.machines.length">Klik batang mesin untuk melihat rinciannya</div>
             </div>
             <div class="md-tile xl:col-span-4" :class="full === 'ch-md-eff' && 'md-full'">
                 <span class="flex items-center gap-1 min-w-0">
@@ -158,6 +163,7 @@
                         <ul>
                             <li><b>NG rate %</b> = Hasil NG (Reject) ÷ Total pcs (OK + Reject + NC) × 100, per mesin</li>
                             <li>Diurutkan dari NG rate terbesar, maksimal 8 mesin; mesin tanpa NG tidak ditampilkan</li>
+                            <li><b>Klik batang</b> untuk melihat PRO mana saja yang NG dan keterangan NG-nya</li>
                         </ul>
                         <div class="info-src">Sumber: isian <b>Reject</b> (hasil NG) di Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih).</div>
                     </x-info-tip>
@@ -165,13 +171,49 @@
                             <x-icon name="maximize-2" :size="16" x-show="full !== 'ch-md-ng'" /><x-icon name="minimize-2" :size="16" x-show="full === 'ch-md-ng'" x-cloak />
                         </button>
                 </span>
-                <div id="ch-md-ng" class="mt-1 min-h-[300px]"></div>
+                <div id="ch-md-ng" class="mt-1 min-h-[300px] cursor-pointer"></div>
+            </div>
+        </div>
+
+        {{-- ===================== RINCIAN NG: muncul saat batang NG tertinggi diklik ===================== --}}
+        <div class="md-tile" id="md-ng-detail" x-show="ng" x-cloak>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="md-pill" x-text="ng ? 'NG ' + ng.code + ' · ' + num(ng.ng) + ' dari ' + num(ng.pcs) + ' pcs (' + num(ng.rate, 2) + '%)' : ''"></span>
+                <button type="button" class="md-full-btn" @click="ng = null" title="Tutup rincian NG" aria-label="Tutup rincian NG"><x-icon name="x" :size="18" /></button>
+            </div>
+            <div class="overflow-x-auto mt-2">
+                <table class="tbl text-[12.5px]">
+                    <thead><tr>
+                        <th>No. PRO</th><th>Customer</th><th x-text="ng?.pros.some(r => r.karus) ? 'Shift · Karu' : 'Shift'"></th>
+                        <th class="num">NG (pcs)</th><th class="num">Total (pcs)</th><th class="num">NG rate</th><th>Keterangan NG</th>
+                    </tr></thead>
+                    <tbody>
+                        <template x-for="r in (ng?.pros || [])" :key="r.order_no || '-'">
+                            <tr>
+                                <td class="font-medium tabular-nums"><span x-text="r.order_no || '(tanpa PRO)'"></span><span x-show="r.pro_manual" class="chip chip-warn !text-[10.5px] ml-1" title="PRO diketik manual oleh karu, tidak ada di Jadwal Produksi saat disimpan">Manual</span></td>
+                                <td class="!whitespace-normal min-w-[140px]"><span x-text="r.customer || '–'"></span><span class="block text-[11px]" style="color:var(--md-muted)" x-show="r.dimension" x-text="r.dimension"></span></td>
+                                <td class="!whitespace-normal min-w-[150px]">
+                                    <template x-if="r.karus"><div>
+                                        <template x-for="k in r.karus" :key="k.shift + k.name">
+                                            <div class="leading-snug"><span class="font-semibold tabular-nums" x-text="'S' + k.shift"></span> · <span x-text="k.name"></span></div>
+                                        </template>
+                                    </div></template>
+                                    <span x-show="!r.karus" x-text="r.shifts.join(', ')"></span>
+                                </td>
+                                <td class="num font-semibold" x-text="num(r.ng)"></td>
+                                <td class="num" x-text="num(r.pcs)"></td>
+                                <td class="num" x-text="num(r.rate, 2) + '%'"></td>
+                                <td class="!whitespace-normal min-w-[200px]" x-text="r.reasons.length ? r.reasons.join(' · ') : '–'"></td>
+                            </tr>
+                        </template>
+                    </tbody>
+                </table>
             </div>
         </div>
 
         {{-- ===================== BARIS 3: set up & downtime per tanggal ===================== --}}
         <div class="md-tile" :class="full === 'ch-md-loss' && 'md-full'">
-            <span class="flex items-center gap-1 min-w-0">
+            <span class="flex items-center gap-1 min-w-0 w-full">
                 <span class="md-pill" x-text="'Set up & downtime ' + groupShort() + ' ' + (d?.month.label || '')"></span>
                 <x-info-tip>
                     <ul>
@@ -180,29 +222,39 @@
                     </ul>
                     <div class="info-src">Sumber: menit Set Up, Bongkar &amp; Downtime yang diisi karu di Form Rekapan, satu bulan penuh dari tanggal yang difilter.</div>
                 </x-info-tip>
-                        <button type="button" class="md-full-btn" @click="toggleFull('ch-md-loss')" :title="full === 'ch-md-loss' ? 'Kecilkan (Esc)' : 'Perbesar grafik'" :aria-label="full === 'ch-md-loss' ? 'Kecilkan grafik' : 'Perbesar grafik ke layar penuh'">
+                        <button type="button" class="md-full-btn" x-show="showLoss" x-cloak @click="toggleFull('ch-md-loss')" :title="full === 'ch-md-loss' ? 'Kecilkan (Esc)' : 'Perbesar grafik'" :aria-label="full === 'ch-md-loss' ? 'Kecilkan grafik' : 'Perbesar grafik ke layar penuh'">
                             <x-icon name="maximize-2" :size="16" x-show="full !== 'ch-md-loss'" /><x-icon name="minimize-2" :size="16" x-show="full === 'ch-md-loss'" x-cloak />
                         </button>
+                <button type="button" class="md-toggle ml-auto" @click="toggleLoss()" :aria-expanded="showLoss">
+                    <span x-text="showLoss ? 'Sembunyikan grafik' : 'Tampilkan grafik'"></span>
+                    <x-icon name="chevron-down" :size="15" class="transition-transform" ::class="showLoss && 'rotate-180'" />
+                </button>
             </span>
-            <div id="ch-md-loss" class="mt-1 min-h-[200px]"></div>
+            <div id="ch-md-loss" class="mt-1 min-h-[200px]" x-show="showLoss" x-cloak></div>
         </div>
 
         {{-- ===================== BARIS 4: kartu per mesin ===================== --}}
-        <div class="flex items-center gap-1" x-show="d?.machines.length">
-            <span class="md-pill">Rincian per mesin</span>
+        {{-- tersembunyi sampai batang grafik Performance mesin diklik --}}
+        <div class="flex flex-wrap items-center gap-1 scroll-mt-4" id="md-machines" x-show="d?.machines.length && mFocus" x-cloak>
+            <span class="md-pill" x-text="mFocus && mFocus !== 'all' ? 'Rincian mesin ' + (d?.machines.find(m => m.machine_id === mFocus)?.code || '') : 'Rincian per mesin'"></span>
             <x-info-tip>
                 <ul>
                     <li><b>Cutting time</b> = Jam kerja − (Downtime + Set Up + Bongkar); % = Cutting time ÷ Jam kerja. Hijau = mencapai target mesin, merah = di bawah.</li>
                     <li><b>Actual / Plan</b> = Total pcs aktual ÷ Qty planning × 100</li>
                     <li><b>Baris downtime / set up</b>: MNT = jumlah menit, FREQ = berapa kali diisi, % = menit ÷ jam kerja. Bongkar masuk kelompok Set Up.</li>
                     <li><b>Total downtime</b> = menit Downtime + Set Up + Bongkar dan % terhadap jam kerja</li>
+                    <li><b>Downtime {{ \App\Services\KaruFormService::followUpMinutes() }} mnt ke atas</b> (kotak kuning): root cause, tindakan perbaikan, status OPEN / CLOSE, PIC &amp; foto yang diisi karu.</li>
                     <li><b>Lihat rincian PRO</b> (tombol hijau di bawah kartu): grafik &amp; tabel PRO mana saja yang menyumbang Set Up dan Downtime di mesin itu.</li>
                 </ul>
                 <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih), per mesin (semua PRO digabung).</div>
             </x-info-tip>
+            <span class="ml-auto flex flex-wrap gap-1.5">
+                <button type="button" class="md-toggle" x-show="mFocus !== 'all'" @click="mFocus = 'all'">Tampilkan semua mesin</button>
+                <button type="button" class="md-toggle" @click="mFocus = null"><x-icon name="x" :size="14" />Tutup</button>
+            </span>
         </div>
-        <div class="flex flex-wrap gap-3 items-start">
-            <template x-for="m in (d?.machines || [])" :key="m.machine_id">
+        <div class="flex flex-wrap gap-3 items-start" x-show="mFocus" x-cloak>
+            <template x-for="m in (d?.machines || []).filter(m => mFocus === 'all' || m.machine_id === mFocus)" :key="m.machine_id">
                 <div class="md-card">
                     <table>
                         <thead>
@@ -245,6 +297,35 @@
                             </tr>
                         </tbody>
                     </table>
+                    {{-- downtime panjang (>= 30 mnt) dari Form Rekapan: root cause, tindakan perbaikan, status, PIC & foto --}}
+                    <div class="md-fu" x-show="m.follow_ups?.length">
+                        <div class="md-fu-head" x-text="'Downtime ' + followUpMinutes + ' mnt ke atas · ' + m.follow_ups.length"></div>
+                        <template x-for="(u, ui) in m.follow_ups" :key="ui">
+                            <div class="md-fu-item">
+                                <div class="flex items-start gap-2">
+                                    <div class="min-w-0 flex-1">
+                                        <div class="md-fu-name" x-text="u.name"></div>
+                                        <div class="md-fu-meta" x-text="[num(u.minutes) + ' mnt', u.dt_type === 'planned' ? 'Planned DT' : (u.dt_type === 'unplanned' ? 'Unplanned DT' : ''), 'Shift ' + u.shift, u.order_no ? 'PRO ' + u.order_no : ''].filter(Boolean).join(' · ')"></div>
+                                    </div>
+                                    <span class="md-fu-status" :class="u.status === 'close' ? 'is-close' : 'is-open'" x-text="u.status === 'close' ? 'CLOSE' : 'OPEN'"></span>
+                                </div>
+                                <dl class="md-fu-grid">
+                                    <dt>Root cause</dt><dd x-text="u.root_cause"></dd>
+                                    <dt>Tindakan perbaikan</dt><dd x-text="u.corrective_action"></dd>
+                                    <dt>PIC</dt><dd x-text="u.pic"></dd>
+                                    <dt>Foto</dt>
+                                    <dd>
+                                        <span x-show="!u.photos.length" style="color:#6b7280">–</span>
+                                        <span class="flex flex-wrap gap-1" x-show="u.photos.length">
+                                            <template x-for="(src, si) in u.photos" :key="si">
+                                                <a :href="src" target="_blank" rel="noopener" class="md-fu-photo" :aria-label="'Buka foto ' + (si + 1)"><img :src="src" alt="Foto downtime" loading="lazy"></a>
+                                            </template>
+                                        </span>
+                                    </dd>
+                                </dl>
+                            </div>
+                        </template>
+                    </div>
                     {{-- rincian per PRO: PRO mana yang menyumbang Set Up & Downtime --}}
                     <button type="button" class="md-pro-btn" x-show="m.pros?.length" @click="openPros(m)" :aria-label="'Rincian PRO mesin ' + m.code"
                             title="Klik untuk melihat grafik & tabel PRO yang menyumbang Set Up / Downtime">
@@ -301,7 +382,7 @@
                                 <template x-for="(r, i) in pro.pros" :key="i">
                                     <tr>
                                         <td class="num" x-text="i + 1"></td>
-                                        <td class="font-medium tabular-nums" x-text="r.order_no || '(tanpa PRO)'"></td>
+                                        <td class="font-medium tabular-nums"><span x-text="r.order_no || '(tanpa PRO)'"></span><span x-show="r.pro_manual" class="chip chip-warn !text-[10.5px] ml-1" title="PRO diketik manual oleh karu, tidak ada di Jadwal Produksi saat disimpan">Manual</span></td>
                                         <td class="!whitespace-normal min-w-[140px]"><span x-text="r.customer || '–'"></span><span class="block text-[11px]" style="color:var(--md-muted)" x-show="r.dimension" x-text="r.dimension"></span></td>
                                         <td class="!whitespace-normal min-w-[150px]">
                                             <template x-if="r.karus"><div>

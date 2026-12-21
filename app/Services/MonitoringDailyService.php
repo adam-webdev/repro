@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\Attachment;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -105,7 +106,10 @@ class MonitoringDailyService
         $machines = $this->machineRows($items->where('date', $day), $problems->where('date', $day), $planning->where('date', $day),
             $this->customersByPro($items->where('date', $day)->pluck('order_no')->filter()->unique()->values()));
         if (! $withKaru) {
-            $machines = array_map(fn (array $m) => ['pros' => array_map(fn (array $p) => array_diff_key($p, ['karus' => true]), $m['pros'])] + $m, $machines);
+            $machines = array_map(fn (array $m) => [
+                'pros' => array_map(fn (array $p) => array_diff_key($p, ['karus' => true]), $m['pros']),
+                'ng_pros' => array_map(fn (array $p) => array_diff_key($p, ['karus' => true]), $m['ng_pros']),
+            ] + $m, $machines);
         }
 
         $kpi = $this->kpi($items->where('date', $day), $planning->where('date', $day));
@@ -173,12 +177,12 @@ class MonitoringDailyService
     }
 
     /**
-     * ACTUAL / STANDART (%) = (Act output ÷ Std output) × Cutting time %. Act & Std output (pcs/jam) diambil rata-rata
+     * ACTUAL / STANDART (%) = Act output ÷ Std output × 100. Act & Std output (pcs/jam) diambil rata-rata
      * tertimbang waktu kerja dari baris yang punya keduanya; null bila tidak ada.
      */
-    public static function actualStandard(float $actTimesWork, float $stdTimesWork, ?float $cuttingPct): ?float
+    public static function actualStandard(float $actTimesWork, float $stdTimesWork): ?float
     {
-        return $stdTimesWork > 0 && $cuttingPct !== null ? round($actTimesWork / $stdTimesWork * $cuttingPct, 1) : null;
+        return $stdTimesWork > 0 ? round($actTimesWork / $stdTimesWork * 100, 1) : null;
     }
 
     /** Persen a ÷ b dengan pembulatan; null jika pembagi 0. */
@@ -212,8 +216,8 @@ class MonitoringDailyService
             ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
             ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
             ->when($f['shift'], fn ($q) => $q->where('f.shift', $f['shift']))
-            ->select('i.id', 'f.form_date', 'f.shift', 'u.name as karu_name', 'f.by_substitute', 'sub.name as substitute_for_name', 'i.order_no', 'i.dimension', 'i.machine_id', 'm.code', 'm.target_efficiency', 'm.daily_target_pcs',
-                'i.ok_qty', 'i.second_grade_qty', 'i.nc_qty', 'i.working_minutes', 'i.std_output', 'i.act_output', 'l.loss_minutes')
+            ->select('i.id', 'f.form_date', 'f.shift', 'u.name as karu_name', 'f.by_substitute', 'sub.name as substitute_for_name', 'i.order_no', 'i.pro_manual', 'i.dimension', 'i.machine_id', 'm.code', 'm.target_efficiency', 'm.daily_target_pcs',
+                'i.ok_qty', 'i.second_grade_qty', 'i.reject_reason', 'i.nc_qty', 'i.working_minutes', 'i.std_output', 'i.act_output', 'l.loss_minutes')
             ->get()
             ->map(function ($r) {
                 $pcs = self::totalPcs($r->ok_qty, $r->second_grade_qty, $r->nc_qty);
@@ -227,6 +231,7 @@ class MonitoringDailyService
                     // karu pengisi Form Rekapan, mis. "Budi (Pengganti Kurniawan)" (sama dengan karuLabel di form)
                     'karu' => ($r->karu_name ?? '–').($r->by_substitute ? ' ('.trim('Pengganti '.($r->substitute_for_name ?? '')).')' : ''),
                     'order_no' => $r->order_no,
+                    'pro_manual' => (bool) $r->pro_manual,
                     'dimension' => $r->dimension,
                     'machine_id' => (int) $r->machine_id,
                     'code' => $r->code,
@@ -234,6 +239,7 @@ class MonitoringDailyService
                     'daily_target_pcs' => $r->daily_target_pcs !== null ? (int) $r->daily_target_pcs : null,
                     'pcs' => $pcs,
                     'ng' => (int) $r->second_grade_qty, // NG = Reject
+                    'ng_reason' => $r->reject_reason !== null && trim($r->reject_reason) !== '' ? trim($r->reject_reason) : null,
                     'work' => (int) $r->working_minutes,
                     'cut' => $cut,
                     'std_pcs' => $std ?? 0.0,
@@ -241,14 +247,15 @@ class MonitoringDailyService
                     // untuk Actual / Standart: act & std output (pcs/jam) ditimbang waktu kerja, hanya baris yang punya keduanya
                     'act_x_work' => $r->std_output > 0 && $r->act_output !== null ? (float) $r->act_output * (int) $r->working_minutes : 0.0,
                     'std_x_work' => $r->std_output > 0 && $r->act_output !== null ? (float) $r->std_output * (int) $r->working_minutes : 0.0,
+                    'as_work' => $r->std_output > 0 && $r->act_output !== null ? (int) $r->working_minutes : 0,
                 ];
             });
     }
 
-    /** Problem Set Up (termasuk Bongkar) / DT dari form karu (1 baris = 1 kejadian). */
+    /** Problem Set Up (termasuk Bongkar) / DT dari form karu (1 baris = 1 kejadian), termasuk tindak lanjut downtime panjang. */
     private function problems(string $from, string $to, array $f): Collection
     {
-        return DB::table('production_form_problems as p')
+        $rows = DB::table('production_form_problems as p')
             ->join('production_form_items as i', 'i.id', '=', 'p.production_form_item_id')
             ->join('production_forms as f', 'f.id', '=', 'i.production_form_id')
             ->join('machines as m', 'm.id', '=', 'i.machine_id')
@@ -258,16 +265,34 @@ class MonitoringDailyService
             ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
             ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
             ->when($f['shift'], fn ($q) => $q->where('f.shift', $f['shift']))
-            ->select('f.form_date', 'i.machine_id', 'p.production_form_item_id', 'p.kind', 'o.label', 'p.other_text', 'p.minutes')
-            ->get()
-            ->map(fn ($r) => (object) [
-                'date' => substr((string) $r->form_date, 0, 10),
-                'machine_id' => (int) $r->machine_id,
-                'item_id' => (int) $r->production_form_item_id,
-                'kind' => in_array($r->kind, ['setup', 'bongkar'], true) ? 'setup' : 'dt',
+            ->select('p.id', 'f.form_date', 'f.shift', 'i.machine_id', 'i.order_no', 'p.production_form_item_id', 'p.kind', 'o.label', 'o.dt_type', 'p.other_text', 'p.minutes',
+                'p.root_cause', 'p.corrective_action', 'p.pic', 'p.status')
+            ->get();
+        $photos = Attachment::where('attachable_type', 'production_problem')
+            ->whereIn('attachable_id', $rows->whereNotNull('status')->pluck('id'))->orderBy('id')->get(['id', 'path', 'attachable_id'])
+            ->groupBy('attachable_id');
+
+        return $rows->map(fn ($r) => (object) [
+            'date' => substr((string) $r->form_date, 0, 10),
+            'machine_id' => (int) $r->machine_id,
+            'item_id' => (int) $r->production_form_item_id,
+            'kind' => in_array($r->kind, ['setup', 'bongkar'], true) ? 'setup' : 'dt',
+            'name' => $r->label ?? ('Lainnya: '.($r->other_text ?: '-')),
+            'minutes' => (int) $r->minutes,
+            // tindak lanjut downtime panjang (null bila tidak diisi)
+            'follow_up' => $r->status === null ? null : [
                 'name' => $r->label ?? ('Lainnya: '.($r->other_text ?: '-')),
+                'dt_type' => $r->dt_type,
                 'minutes' => (int) $r->minutes,
-            ]);
+                'shift' => (int) $r->shift,
+                'order_no' => $r->order_no,
+                'root_cause' => $r->root_cause,
+                'corrective_action' => $r->corrective_action,
+                'pic' => $r->pic,
+                'status' => $r->status,
+                'photos' => $photos->get($r->id, collect())->map(fn (Attachment $a) => $a->url())->values()->all(),
+            ],
+        ]);
     }
 
     /** Planning dari Form Rekapan: start jam & qty planning per PRO (satu baris item = satu pekerjaan). */
@@ -282,8 +307,13 @@ class MonitoringDailyService
             ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
             ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
             ->when($f['shift'], fn ($q) => $q->where('f.shift', $f['shift']))
-            ->select('f.form_date', 'i.machine_id', 'm.code', 'm.target_efficiency', 'i.planned_start', 'i.planned_qty as qty')
+            ->select('f.form_date', 'f.shift', 'i.id', 'i.sort', 'i.order_no', 'i.machine_id', 'm.code', 'm.target_efficiency', 'i.planned_start', 'i.planned_qty as qty')
+            ->orderBy('f.form_date')->orderBy('f.shift')->orderBy('i.sort')->orderBy('i.id')
             ->get()
+            // PRO yang sama jalan beberapa kali dalam sehari di mesin yang sama: qty planning diambil yang pertama diisi saja (tidak dijumlah)
+            ->groupBy(fn ($r) => $r->order_no ? substr((string) $r->form_date, 0, 10).'|'.$r->machine_id.'|'.$r->order_no : 'row|'.$r->id)
+            ->map(fn (Collection $g) => $g->first(fn ($r) => $r->qty !== null) ?? $g->first())
+            ->values()
             ->map(fn ($r) => (object) [
                 'date' => substr((string) $r->form_date, 0, 10),
                 'machine_id' => (int) $r->machine_id,
@@ -407,12 +437,17 @@ class MonitoringDailyService
                 'downtime_minutes' => $dt,
                 'setup_minutes' => $setup,
                 'cutting_pct' => self::percent($cut, $totalTime) ?? 0,
-                'actual_standard' => self::actualStandard((float) $rows->sum('act_x_work'), (float) $rows->sum('std_x_work'), self::percent($cut, $totalTime)),
+                'actual_standard' => self::actualStandard((float) $rows->sum('act_x_work'), (float) $rows->sum('std_x_work')),
+                'act_output' => $rows->sum('as_work') > 0 ? round($rows->sum('act_x_work') / $rows->sum('as_work'), 1) : null,
+                'std_output' => $rows->sum('as_work') > 0 ? round($rows->sum('std_x_work') / $rows->sum('as_work'), 1) : null,
                 'loss_pct' => self::percent($dt + $setup, $totalTime) ?? 0,
                 'efficiency' => self::efficiency((float) $rows->sum('pcs_with_std'), (float) $rows->sum('std_pcs')),
                 'target_efficiency' => $first->target_efficiency ?? $defaultTarget,
                 'ng_rate' => self::percent($ng, $pcs, 2) ?? 0,
                 'pros' => self::proRows($rows, $probs, $customers),
+                'ng_pros' => self::ngProRows($rows, $customers),
+                // downtime panjang dengan root cause, tindakan perbaikan, status & PIC (urut menit terbesar)
+                'follow_ups' => $probs->pluck('follow_up')->filter()->sortByDesc('minutes')->values()->all(),
                 'table' => [
                     'cutting' => ['minutes' => $cut, 'pct' => self::percent($cut, $totalTime, 0) ?? 0],
                     'downtime' => $activities('dt'),
@@ -446,6 +481,8 @@ class MonitoringDailyService
                 return [
                     'order_no' => $orderNo !== '' ? $orderNo : null,
                     'customer' => $orderNo !== '' ? $customers->get($orderNo) : null,
+                    // PRO diketik manual oleh karu (tidak ada di Jadwal Produksi saat disimpan)
+                    'pro_manual' => $group->contains(fn ($r) => $r->pro_manual ?? false),
                     'dimension' => $group->pluck('dimension')->filter()->first(),
                     'shifts' => $group->pluck('shift')->unique()->sort()->values()->all(),
                     // karu yang menginput PRO ini per shift (hanya dikirim ke supervisor / admin, lihat data())
@@ -465,6 +502,40 @@ class MonitoringDailyService
             })
             ->sortBy([fn ($a, $b) => ($b['setup_minutes'] + $b['dt_minutes']) <=> ($a['setup_minutes'] + $a['dt_minutes']), fn ($a, $b) => $b['pcs'] <=> $a['pcs']])
             ->values()->all();
+    }
+
+    /**
+     * Rincian NG (Reject) satu mesin per PRO saat batang "NG tertinggi" diklik: PRO yang sama di beberapa shift digabung,
+     * keterangan NG dari isian karu; urut dari pcs NG terbesar.
+     *
+     * @param  Collection<int, object>  $rows  baris item (PRO) mesin ini
+     * @param  Collection<string, string>  $customers
+     * @return list<array{order_no: ?string, customer: ?string, pro_manual: bool, dimension: ?string, shifts: list<int>, karus: list<array{shift: int, name: string}>, ng: int, pcs: int, rate: float, reasons: list<string>}>
+     */
+    public static function ngProRows(Collection $rows, Collection $customers): array
+    {
+        return $rows->filter(fn ($r) => $r->ng > 0)
+            ->groupBy(fn ($r) => (string) ($r->order_no ?? ''))
+            ->map(function (Collection $group, string $orderNo) use ($customers) {
+                $ng = (int) $group->sum('ng');
+                $pcs = (int) $group->sum('pcs');
+
+                return [
+                    'order_no' => $orderNo !== '' ? $orderNo : null,
+                    'customer' => $orderNo !== '' ? $customers->get($orderNo) : null,
+                    // PRO diketik manual oleh karu (tidak ada di Jadwal Produksi saat disimpan)
+                    'pro_manual' => $group->contains(fn ($r) => $r->pro_manual ?? false),
+                    'dimension' => $group->pluck('dimension')->filter()->first(),
+                    'shifts' => $group->pluck('shift')->unique()->sort()->values()->all(),
+                    'karus' => $group->map(fn ($r) => ['shift' => $r->shift, 'name' => $r->karu])
+                        ->unique(fn ($k) => $k['shift'].'|'.$k['name'])->sortBy('shift')->values()->all(),
+                    'ng' => $ng,
+                    'pcs' => $pcs,
+                    'rate' => self::percent($ng, $pcs, 2) ?? 0,
+                    'reasons' => $group->pluck('ng_reason')->filter()->unique()->values()->all(),
+                ];
+            })
+            ->sortByDesc('ng')->values()->all();
     }
 
     /**
@@ -489,12 +560,12 @@ class MonitoringDailyService
      * NG tertinggi: NG rate (hasil NG = Reject ÷ total pcs) per mesin, 8 terbesar.
      *
      * @param  list<array<string, mixed>>  $machines
-     * @return list<array{code: string, ng: int, pcs: int, rate: float}>
+     * @return list<array{machine_id: int, code: string, ng: int, pcs: int, rate: float, pros: list<array<string, mixed>>}>
      */
     private function ngTop(array $machines): array
     {
         return collect($machines)->filter(fn ($m) => $m['ng'] > 0)
-            ->map(fn ($m) => ['code' => $m['code'], 'ng' => $m['ng'], 'pcs' => $m['pcs'], 'rate' => $m['ng_rate']])
+            ->map(fn ($m) => ['machine_id' => $m['machine_id'], 'code' => $m['code'], 'ng' => $m['ng'], 'pcs' => $m['pcs'], 'rate' => $m['ng_rate'], 'pros' => $m['ng_pros']])
             ->sortByDesc('rate')->take(8)->values()->all();
     }
 }

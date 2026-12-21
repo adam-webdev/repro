@@ -6,6 +6,7 @@ use App\Models\EvaluationCheck;
 use App\Models\PackingCheck;
 use App\Models\PackingVerificationItem;
 use App\Models\ProductionFormItem;
+use App\Models\ProductionFormProblem;
 use App\Models\RepairReport;
 use App\Services\Export\SafeTextValueBinder;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -26,6 +27,7 @@ class AppServiceProvider extends ServiceProvider
 
         Relation::morphMap([
             'production_item' => ProductionFormItem::class,
+            'production_problem' => ProductionFormProblem::class,
             'evaluation_check' => EvaluationCheck::class,
             'packing_check' => PackingCheck::class,
             'repair_report' => RepairReport::class,

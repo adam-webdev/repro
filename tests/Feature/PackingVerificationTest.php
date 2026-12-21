@@ -225,6 +225,21 @@ class PackingVerificationTest extends TestCase
         $this->assertSame(1, Attachment::count(), 'foto box form yang dihapus ikut terhapus, foto form karu lain tetap');
     }
 
+    public function test_supervisor_filters_the_day_by_karu_name(): void
+    {
+        $supervisor = $this->user('produksi', 'Supervisor');
+        $friyono = $this->user('karu', 'Friyono');
+        $other = $this->user('karu', 'Purwadi');
+        $this->actingAs($friyono)->postJson(route('forms.packing-verification.store'), $this->payload($friyono, ['box_no' => 'BOX-FRIYONO']))->assertOk();
+        $this->actingAs($other)->postJson(route('forms.packing-verification.store'), $this->payload($other, ['box_no' => 'BOX-PURWADI'], ['shift' => 2]))->assertOk();
+        $date = now()->subDay()->toDateString();
+
+        $this->actingAs($supervisor)->get(route('forms.packing-verification.day', $date))->assertOk()
+            ->assertSee('BOX-FRIYONO')->assertSee('BOX-PURWADI')->assertDontSee('karu-filter-btn is-active');
+        $this->actingAs($supervisor)->get(route('forms.packing-verification.day', [$date, 'karu' => 'Friyono']))->assertOk()
+            ->assertSee('BOX-FRIYONO')->assertDontSee('BOX-PURWADI')->assertSee('karu-filter-btn is-active');
+    }
+
     public function test_packing_machine_is_required_and_must_be_a_packing_machine(): void
     {
         $karu = $this->user('karu', 'Kurniawan');

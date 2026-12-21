@@ -29,13 +29,17 @@ class PackingVerificationController extends Controller
     {
         $date = $this->parseDate($date);
         $user = $request->user();
+        $all = PackingVerification::query()->whereDate('form_date', $date)
+            ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
+            ->with(['user', 'substituteFor', 'machine:id,code', 'items.customer', 'items' => fn ($q) => $q->withCount('attachments')])
+            ->orderBy('shift')->orderBy('id')->get();
+        $karu = $user->role === 'karu' ? '' : trim((string) $request->query('karu'));
 
         return view('forms.packing-verification.day', [
             'date' => Carbon::parse($date),
-            'forms' => PackingVerification::query()->whereDate('form_date', $date)
-                ->when($user->role === 'karu', fn ($q) => $q->where('user_id', $user->id))
-                ->with(['user', 'machine:id,code', 'items.customer', 'items' => fn ($q) => $q->withCount('attachments')])
-                ->orderBy('shift')->orderBy('id')->get(),
+            'forms' => KaruFormService::filterByKaru($all, $karu),
+            'karu' => $karu,
+            'karuNames' => KaruFormService::karuNames($all),
             'canCreate' => $user->hasRole('karu'),
         ]);
     }

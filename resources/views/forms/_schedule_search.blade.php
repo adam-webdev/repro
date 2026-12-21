@@ -53,7 +53,7 @@
                         </span>
                         <span class="block text-[12.5px] truncate" x-text="[r.customer || '-', r.material_code].filter(Boolean).join(' · ')"></span>
                         <span class="block text-[12px] truncate" style="color:var(--muted)"
-                              x-text="[r.dimension, r.start ? 'start ' + r.start : null, r.planned_qty !== null ? 'plan ' + nfmt(r.planned_qty) + ' pcs' : null, r.pro_ok ? 'sudah ' + nfmt(r.pro_ok) + (r.remaining !== null ? ' · sisa ' + nfmt(r.remaining) : '') : null].filter(Boolean).join(' · ')"></span>
+                              x-text="[r.dimension, r.start ? 'start ' + r.start : null, r.planned_qty !== null ? 'plan ' + nfmt(r.planned_qty) + ' pcs' : null, r.daily_planned_qty !== null ? 'plan hari ' + nfmt(r.daily_planned_qty) + ' pcs' : null, r.pro_used ? 'terpakai ' + nfmt(r.pro_used) + (r.remaining !== null ? ' · sisa ' + nfmt(r.remaining) : '') : null].filter(Boolean).join(' · ')"></span>
                         <span class="block text-[12px] truncate" style="color:var(--accent)" x-show="r.last" x-text="scheduleLast(r.last)"></span>
                     </span>
                 </button>

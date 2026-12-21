@@ -8,6 +8,7 @@ use App\Models\Customer;
 use App\Models\FormOption;
 use App\Models\Machine;
 use App\Models\Material;
+use App\Models\Operator;
 use App\Models\User;
 use App\Services\KaruFormService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -29,7 +30,7 @@ class MasterDataTest extends TestCase
         $customer = Customer::create(['name' => 'RINNAI INDONESIA']);
         $material = Material::create(['code' => 'X1B13AIA0100+08620']);
         $option = FormOption::create(['group' => 'dt', 'label' => 'Briefing', 'sort' => 1]);
-        $pages = ['master.machines.index', 'master.materials.index', 'master.customers.index', 'master.options.index'];
+        $pages = ['master.machines.index', 'master.materials.index', 'master.customers.index', 'master.operators.index', 'master.downtimes.index', 'master.options.index'];
 
         foreach (['produksi', 'karu', 'viewer'] as $role) {
             $user = $this->user($role);
@@ -154,10 +155,12 @@ class MasterDataTest extends TestCase
         $itemId = DB::table('production_form_items')->insertGetId(['production_form_id' => $formId, 'machine_id' => Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP'])->id]);
         $problem = DB::table('production_form_problems')->insertGetId(['production_form_item_id' => $itemId, 'kind' => 'dt', 'form_option_id' => $briefing->id, 'minutes' => 10]);
 
-        $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'dt', 'label' => '  Tunggu   bahan ', 'machine_type' => 'laser', 'downtime_reason_id' => $reason])->assertOk();
+        $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'dt', 'label' => 'Tunggu bahan', 'machine_type' => 'laser'])
+            ->assertStatus(422)->assertJsonValidationErrors(['dt_type' => 'Pilih kategori: Planned DT atau Unplanned DT.']);
+        $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'dt', 'label' => '  Tunggu   bahan ', 'machine_type' => 'laser', 'dt_type' => 'unplanned', 'downtime_reason_id' => $reason])->assertOk();
         $option = FormOption::where('label', 'Tunggu bahan')->sole();
-        $this->assertSame(['dt', 'laser', $reason, 5, true], [$option->group, $option->machine_type, $option->downtime_reason_id, $option->sort, $option->is_active],
-            'urutan kosong = paling bawah');
+        $this->assertSame(['dt', 'laser', 'unplanned', $reason, 1, true], [$option->group, $option->machine_type, $option->dt_type, $option->downtime_reason_id, $option->sort, $option->is_active],
+            'urutan kosong = paling bawah daftar Laser');
 
         $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'dt', 'label' => 'BRIEFING'])
             ->assertStatus(422)->assertJsonValidationErrors(['label' => 'Pilihan dengan label ini sudah ada di kelompok yang sama.']);
@@ -166,7 +169,7 @@ class MasterDataTest extends TestCase
         $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'hapus', 'label' => 'X'])
             ->assertStatus(422)->assertJsonValidationErrors(['group']);
 
-        $this->actingAs($admin)->putJson(route('master.options.update', $briefing), ['label' => 'Briefing pagi', 'sort' => 2])->assertOk();
+        $this->actingAs($admin)->putJson(route('master.options.update', $briefing), ['label' => 'Briefing pagi', 'dt_type' => 'planned', 'sort' => 2])->assertOk();
         $this->assertSame(['Briefing pagi', 2], [$briefing->fresh()->label, $briefing->fresh()->sort]);
         $this->assertSame($briefing->id, DB::table('production_form_problems')->where('id', $problem)->value('form_option_id'), 'form lama tetap menunjuk pilihan yang sama');
 
@@ -180,8 +183,10 @@ class MasterDataTest extends TestCase
         $this->assertFalse($briefing->fresh()->is_active);
         $this->assertNotContains('Briefing pagi', collect(app(KaruFormService::class)->formConfig()['options']['dt'])->pluck('label')->all());
 
-        $this->actingAs($admin)->get(route('master.options.index', ['group' => 'dt']))->assertOk()
-            ->assertSeeInOrder(['Briefing pagi', '1×', 'Nonaktif'])->assertSee('Tunggu Bahan');
+        // Set Up / Bongkar / Downtime dikelola di halaman Data master › Downtime
+        $this->actingAs($admin)->get(route('master.options.index', ['group' => 'dt']))->assertRedirect(route('master.downtimes.index', ['group' => 'dt']));
+        $this->actingAs($admin)->get(route('master.downtimes.index'))->assertOk()
+            ->assertSeeInOrder(['Planned DT', 'Briefing pagi', 'Mesin lainnya', '1×', 'Nonaktif'])->assertSee('Tunggu Bahan');
         $this->assertSame(4, ActivityLog::where('subject_type', 'form_option')->count(), 'tambah, edit Briefing, urutan JIG In, nonaktifkan');
     }
 
@@ -224,5 +229,56 @@ class MasterDataTest extends TestCase
 
         $this->actingAs($admin)->get(route('master.machines.index'))
             ->assertSeeInOrder(['Mesin paling banyak dipakai', 'CUTC-592', '50 jam', '1 hari produksi', 'CUTP-591', '20 jam']);
+    }
+
+    public function test_downtime_master_lists_each_machine_type_with_its_category_and_flags_uncategorized_options(): void
+    {
+        $admin = $this->user('master');
+        FormOption::create(['group' => 'dt', 'label' => 'Seting Cuting Baret', 'dt_type' => 'unplanned', 'sort' => 1]);
+        FormOption::create(['group' => 'dt', 'machine_type' => 'exs', 'label' => 'Seting Coaxial Ekpand', 'dt_type' => 'unplanned', 'sort' => 1]);
+        FormOption::create(['group' => 'dt', 'machine_type' => 'laser', 'label' => 'Ganti Gas', 'dt_type' => 'planned', 'sort' => 1]);
+        $lens = FormOption::create(['group' => 'dt', 'machine_type' => 'laser', 'label' => 'Ganti Lensa', 'sort' => 2]);
+        FormOption::create(['group' => 'setup', 'label' => 'Setting Awal', 'sort' => 1]);
+
+        $laser = $this->actingAs($admin)->get(route('master.downtimes.index', ['mesin' => 'laser']))->assertOk()
+            ->assertSee('1 pilihan downtime belum punya kategori')->assertSeeInOrder(['Planned DT', 'Ganti Gas', 'Kategori belum ditentukan', 'Ganti Lensa']);
+        $this->assertSame(['Ganti Gas', 'Ganti Lensa'], $laser->viewData('options')->pluck('label')->all());
+        $this->assertSame(['Ganti Lensa'], $this->actingAs($admin)->get(route('master.downtimes.index', ['kategori' => 'kosong']))->viewData('options')->pluck('label')->all());
+        $this->assertSame(['Seting Cuting Baret'], $this->actingAs($admin)->get(route('master.downtimes.index', ['mesin' => 'umum']))->viewData('options')->pluck('label')->all());
+        $this->actingAs($admin)->get(route('master.downtimes.index', ['group' => 'setup']))->assertOk()->assertSee('Setting Awal')->assertSee('Semua mesin');
+
+        // kategori diisi lewat Edit; Set Up tidak memakai kategori & jenis mesin
+        $this->actingAs($admin)->putJson(route('master.options.update', $lens), ['label' => 'Ganti Lensa', 'machine_type' => 'laser', 'dt_type' => 'planned'])->assertOk();
+        $this->assertSame('planned', $lens->fresh()->dt_type);
+        $this->actingAs($admin)->postJson(route('master.options.store'), ['group' => 'setup', 'label' => 'Ganti Diameter', 'dt_type' => 'planned'])
+            ->assertStatus(422)->assertJsonValidationErrors(['dt_type' => 'Kategori hanya untuk pilihan Downtime.']);
+        $this->actingAs($admin)->get(route('master.downtimes.index'))->assertDontSee('belum punya kategori');
+    }
+
+    public function test_admin_manages_operators_that_karu_forms_offer_as_operator_names(): void
+    {
+        $admin = $this->user('master');
+        $karu = $this->user('karu');
+        DB::table('production_forms')->insert(['form_date' => '2026-12-01', 'shift' => 1, 'user_id' => $karu->id, 'operator_name' => 'Budi Santoso']);
+
+        $this->actingAs($admin)->postJson(route('master.operators.store'), ['name' => '  Budi   Santoso '])->assertOk();
+        $budi = Operator::sole();
+        $this->assertSame(['Budi Santoso', true], [$budi->name, $budi->is_active]);
+        $this->actingAs($admin)->postJson(route('master.operators.store'), ['name' => 'Budi Santoso'])
+            ->assertStatus(422)->assertJsonValidationErrors(['name' => 'Operator dengan nama ini sudah ada.']);
+        $this->actingAs($admin)->postJson(route('master.operators.store'), ['name' => ''])
+            ->assertStatus(422)->assertJsonValidationErrors(['name' => 'Nama operator wajib diisi.']);
+        $this->actingAs($admin)->postJson(route('master.operators.store'), ['name' => 'Andi'])->assertOk();
+
+        $this->actingAs($admin)->get(route('master.operators.index'))->assertOk()->assertSeeInOrder(['Andi', '0 form', 'Budi Santoso', '1 form']);
+        $this->actingAs($karu)->get(route('forms.production.create', ['area_id' => Area::create(['name' => 'Area 02'])->id]))->assertOk()
+            ->assertSee('list="operator-names"', false)->assertSeeInOrder(['<option value="Andi">', '<option value="Budi Santoso">'], false);
+
+        $this->actingAs($admin)->putJson(route('master.operators.update', $budi), ['name' => 'Budi S.'])->assertOk();
+        $this->assertSame('Budi S.', $budi->fresh()->name);
+        $this->actingAs($admin)->post(route('master.operators.toggle', $budi))->assertSessionHas('success');
+        $this->assertSame(['Andi'], Operator::pickList()->all(), 'operator nonaktif tidak muncul di pilihan form');
+        $this->assertSame(4, ActivityLog::where('subject_type', 'operator')->count(), 'tambah 2, edit, nonaktifkan');
+        $this->actingAs($karu)->get(route('master.operators.index'))->assertForbidden();
     }
 }

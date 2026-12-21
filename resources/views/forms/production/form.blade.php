@@ -62,7 +62,7 @@
                             @include('forms._schedule_search', ['target' => 'it', 'display' => 'it.order_no', 'empty' => 'Cari No. PRO / customer', 'error' => '`items.${i}.order_no`', 'manual' => 'pro'])
                             <span class="field-err" x-text="err(`items.${i}.order_no`)"></span>
                             <span class="block text-[12px] mt-1" style="color:var(--muted)" x-show="it.schedule" x-cloak
-                                  x-text="it.schedule ? [it.schedule.customer, 'schedule ' + scheduleDay(it.schedule.date), it.schedule.pro_ok ? 'sudah ' + nfmt(it.schedule.pro_ok) + (it.schedule.pro_plan ? ' dari ' + nfmt(it.schedule.pro_plan) + ' · sisa ' + nfmt(it.schedule.remaining ?? 0) + ' (qty planning = sisa)' : ' pcs') : null].filter(Boolean).join(' · ') : ''"></span>
+                                  x-text="it.schedule ? [it.schedule.customer, 'schedule ' + scheduleDay(it.schedule.date), it.schedule.pro_used ? 'terpakai ' + nfmt(it.schedule.pro_used) + (it.schedule.pro_used !== it.schedule.pro_ok ? ' (OK ' + nfmt(it.schedule.pro_ok) + ' + Reject / NC ' + nfmt(it.schedule.pro_used - it.schedule.pro_ok) + ')' : '') + (it.schedule.pro_plan ? ' dari ' + nfmt(it.schedule.pro_plan) + ' · sisa ' + nfmt(it.schedule.remaining ?? 0) + ' (qty planning = sisa)' : ' pcs') : null].filter(Boolean).join(' · ') : ''"></span>
                             <span class="block text-[12px] mt-0.5" style="color:var(--accent)" x-show="it.schedule?.last" x-cloak x-text="scheduleLast(it.schedule?.last)"></span>
                         </div>
                         <label class="block">
@@ -124,6 +124,39 @@
                             </div>
                             <input class="input" x-show="p.option_id === 'other'" x-model="p.other_text" placeholder="Ketik keterangan lainnya" maxlength="150">
                             <span class="field-err" x-text="err(`items.${i}.problems.${j}.option_id`) || err(`items.${i}.problems.${j}.minutes`)"></span>
+                            {{-- downtime panjang (>= cfg.followUpMinutes menit): root cause, tindakan perbaikan, PIC & status wajib; foto opsional --}}
+                            <div class="pt-2 mt-1 border-t space-y-3" style="border-color:var(--border)" x-show="needsFollowUp(p)" x-cloak>
+                                <p class="text-[12px]" style="color:var(--muted)" x-text="`Downtime ${cfg.followUpMinutes} menit ke atas: isi penyebab, tindakan perbaikan, PIC & status. Foto opsional.`"></p>
+                                <div class="grid sm:grid-cols-2 gap-3">
+                                    <label class="block">
+                                        <span class="label">Problem / root cause *</span>
+                                        <textarea class="input !h-auto py-2" rows="2" x-model="p.root_cause" maxlength="500" placeholder="Ketik penyebab masalah…"
+                                                  :class="err(`items.${i}.problems.${j}.root_cause`) && 'is-invalid'" :data-error="err(`items.${i}.problems.${j}.root_cause`) ? 1 : null"></textarea>
+                                        <span class="field-err" x-text="err(`items.${i}.problems.${j}.root_cause`)"></span>
+                                    </label>
+                                    <label class="block">
+                                        <span class="label">Tindakan perbaikan *</span>
+                                        <textarea class="input !h-auto py-2" rows="2" x-model="p.corrective_action" maxlength="500" placeholder="Ketik tindakan perbaikan…"
+                                                  :class="err(`items.${i}.problems.${j}.corrective_action`) && 'is-invalid'" :data-error="err(`items.${i}.problems.${j}.corrective_action`) ? 1 : null"></textarea>
+                                        <span class="field-err" x-text="err(`items.${i}.problems.${j}.corrective_action`)"></span>
+                                    </label>
+                                    <label class="block">
+                                        <span class="label">PIC *</span>
+                                        <input class="input" x-model="p.pic" maxlength="100" placeholder="Ketik nama penanggung jawab…" autocomplete="off"
+                                               :class="err(`items.${i}.problems.${j}.pic`) && 'is-invalid'" :data-error="err(`items.${i}.problems.${j}.pic`) ? 1 : null">
+                                        <span class="field-err" x-text="err(`items.${i}.problems.${j}.pic`)"></span>
+                                    </label>
+                                    <label class="block">
+                                        <span class="label">Status *</span>
+                                        <select class="input" x-model="p.status" :class="err(`items.${i}.problems.${j}.status`) && 'is-invalid'" :data-error="err(`items.${i}.problems.${j}.status`) ? 1 : null">
+                                            <option value="">Pilih status…</option>
+                                            @foreach (\App\Services\KaruFormService::FOLLOW_UP_STATUSES as $k => $l)<option value="{{ $k }}">{{ $l }}</option>@endforeach
+                                        </select>
+                                        <span class="field-err" x-text="err(`items.${i}.problems.${j}.status`)"></span>
+                                    </label>
+                                </div>
+                                @include('forms._photos', ['row' => 'it.problems[j]', 'label' => 'Foto (opsional)'])
+                            </div>
                         </div>
                     </template>
                     <div class="grid grid-cols-3 gap-2">

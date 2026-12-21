@@ -1,10 +1,13 @@
-@php($kpiCols = ['production' => 'grid-cols-2 md:grid-cols-4', 'quality' => 'grid-cols-1 sm:grid-cols-3', 'downtime' => 'grid-cols-1 sm:grid-cols-3'][$page])
+@php($kpiCols = ['production' => 'grid-cols-2 md:grid-cols-4 2xl:grid-cols-7', 'downtime' => 'grid-cols-1 sm:grid-cols-3'][$page])
 <x-layouts.app :title="'Dashboard · '.$pageTitle">
 <div x-data="dashboard(@js([
         'page' => $page,
         'filters' => $filters,
         'endpoint' => route('dashboard.data'),
         'detailEndpoint' => route('dashboard.downtime-detail'),
+        'typeEndpoint' => route('dashboard.downtime-type'),
+        'topEndpoint' => route('dashboard.downtime-top'),
+        'perfProcesses' => $perfProcesses,
         'trendEndpoint' => route('dashboard.trend'),
         'kpiEndpoint' => auth()->user()->hasRole('produksi') ? route('dashboard.kpi') : null,
         'karus' => $karus,
@@ -44,6 +47,8 @@
             </div>
         </template>
     </div>
+
+    <div class="perf-backdrop" x-show="full" x-cloak @click="toggleFull(full)"></div>
 
     @if ($page === 'production')
     {{-- ===================== HASIL PRODUKSI ===================== --}}
@@ -153,13 +158,13 @@
                 <table class="tbl">
                     <thead><tr>
                         <template x-for="c in machineCols" :key="c.key">
-                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key)">
-                                <span x-text="c.label"></span><span x-show="sort.key===c.key" x-text="sort.dir>0 ? ' ↑' : ' ↓'"></span>
+                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key, 'prod')">
+                                <span x-text="c.label"></span><span x-show="sorts.prod.key===c.key" x-text="sorts.prod.dir>0 ? ' ↑' : ' ↓'"></span>
                             </th>
                         </template>
                     </tr></thead>
                     <tbody>
-                    <template x-for="m in sortedMachines()" :key="m.id">
+                    <template x-for="m in sortedMachines('prod')" :key="m.id">
                         <tr class="cursor-pointer" @click="f.machine_ids = [String(m.id)]; load()" title="Klik untuk tampilkan mesin ini saja">
                             <td class="font-medium" x-text="m.code"></td>
                             <td x-text="m.area || '-'"></td>
@@ -188,13 +193,9 @@
         </div>
     </div>
 
-    @if (auth()->user()->hasRole('produksi'))
-        @include('dashboard._kpi_repro')
-    @endif
-    @elseif ($page === 'quality')
     {{-- ===================== TREN KUALITAS ===================== --}}
     <div class="card card-pad">
-        <div class="card-title flex items-center gap-1">Tren kualitas
+        <div class="card-title flex items-center gap-1">Tren Kualitas
             <x-info-tip>
                 <ul>
                     <li><b>Garis Yield</b> = Σ (panjang hasil × (Baik + NC)) ÷ Σ (panjang bahan × qty bahan) × 100 (sumbu kiri)</li>
@@ -263,14 +264,14 @@
             <div class="overflow-auto max-h-[460px] px-2 pb-2">
                 <table class="tbl">
                     <thead><tr>
-                        <template x-for="c in machineCols" :key="c.key">
-                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key)">
-                                <span x-text="c.label"></span><span x-show="sort.key===c.key" x-text="sort.dir>0 ? ' ↑' : ' ↓'"></span>
+                        <template x-for="c in qualityCols" :key="c.key">
+                            <th class="th-sort" :class="c.num && 'num'" @click="sortBy(c.key, 'qual')">
+                                <span x-text="c.label"></span><span x-show="sorts.qual.key===c.key" x-text="sorts.qual.dir>0 ? ' ↑' : ' ↓'"></span>
                             </th>
                         </template>
                     </tr></thead>
                     <tbody>
-                    <template x-for="m in sortedMachines()" :key="m.id">
+                    <template x-for="m in sortedMachines('qual')" :key="m.id">
                         <tr class="cursor-pointer" @click="f.machine_ids = [String(m.id)]; load()" title="Klik untuk tampilkan mesin ini saja">
                             <td class="font-medium" x-text="m.code"></td>
                             <td x-text="m.area || '-'"></td>
@@ -287,10 +288,40 @@
             </div>
         </div>
     </div>
+
+    {{-- ===================== CUTTING TIME PER MESIN ===================== --}}
+    <div class="card card-pad">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+                <div class="card-title flex items-center gap-1">Cutting time % per mesin
+            <x-info-tip>
+                <ul>
+                    <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100, per mesin</li>
+                    <li>Warna: hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75%</li>
+                    <li><b>Garis putus-putus / Rata-rata</b> = Cutting time ÷ Jam kerja semua mesin</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            </div>
+                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · <b>klik batang</b> untuk rincian downtime satu mesin, atau <b>Tampilkan rincian</b> di bawah untuk semua mesin terfilter</div>
+            </div>
+            <div class="text-right" x-show="d">
+                <div class="text-[11.5px]" style="color:var(--muted)">Rata-rata</div>
+                <div class="text-[20px] font-semibold leading-tight" x-text="pct(d?.kpi.cutting_pct)"></div>
+            </div>
+        </div>
+        <div id="ch-cutting-machine" class="mt-2 min-h-[340px] cursor-pointer"></div>
+    </div>
+
+    @include('dashboard._downtime_detail', ['anchor' => 'machine', 's' => 'dm'])
+
+    @if (auth()->user()->hasRole('produksi'))
+        @include('dashboard._kpi_repro')
+    @endif
     @else
     {{-- ===================== DOWNTIME ===================== --}}
     <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
-        <div class="card card-pad xl:col-span-2">
+        <div class="card card-pad xl:col-span-2 perf-section" :class="full === 'ch-downtime-trend' && 'perf-full'">
             <div class="card-title flex items-center gap-1">Tren Set Up &amp; Downtime
             <x-info-tip>
                 <ul>
@@ -300,11 +331,12 @@
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
+            @include('dashboard._full_btn', ['id' => 'ch-downtime-trend'])
             </div>
             <div class="card-sub">Jam Set Up &amp; Downtime (batang, sumbu kiri) dan jam cutting time (garis, sumbu kanan) per <span x-text="periodLabel()"></span> · <b>klik batang</b> untuk lihat penyebabnya</div>
             <div id="ch-downtime-trend" class="mt-2 min-h-[300px] cursor-pointer"></div>
         </div>
-        <div class="card card-pad">
+        <div class="card card-pad perf-section" :class="full === 'ch-downtime-cat' && 'perf-full'">
             <div class="card-title flex items-center gap-1">Komposisi Set Up &amp; Downtime
             <x-info-tip>
                 <ul>
@@ -313,6 +345,7 @@
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
+            @include('dashboard._full_btn', ['id' => 'ch-downtime-cat'])
             </div>
             <div class="card-sub">Jam kerja = Set Up + Downtime (kolom sheet DT) + Cutting time · <b>klik</b> Set Up / Downtime untuk lihat penyebabnya</div>
             <div id="ch-downtime-cat" class="mt-2 min-h-[300px] cursor-pointer"></div>
@@ -321,8 +354,60 @@
 
     @include('dashboard._downtime_detail', ['anchor' => 'trend', 's' => 'dt'])
 
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+    {{-- ===================== PLANNED vs UNPLANNED ===================== --}}
+    <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
+        <div class="card card-pad xl:col-span-2 perf-section" :class="full === 'ch-downtime-type' && 'perf-full'">
+            <div class="card-title flex items-center gap-1">Planned vs Unplanned DT
+            <x-info-tip>
+                <ul>
+                    <li><b>Set Up</b> = kolom DT kelompok Set Up (Seting Awal, Ganti Panjang, Ganti Tebal)</li>
+                    <li><b>Planned DT</b> = downtime terencana: Persiapan, G Karpet, Ganti Pahat (Horizontal, Vertical, Plan, Dalam, Luar), G Gergaji, Preventive, Verifikasi LT, 5R</li>
+                    <li><b>Unplanned DT</b> = kolom downtime lainnya (setting, kerusakan, tunggu, meeting, lain-lain)</li>
+                    <li>Jam = menit ÷ 60</li>
+                </ul>
+                <div class="info-src">Sumber: data produksi hasil import Excel (sheet DT), sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
+            </x-info-tip>
+            @include('dashboard._full_btn', ['id' => 'ch-downtime-type'])
+            </div>
+            <div class="flex flex-wrap items-end justify-between gap-2">
+                <div class="card-sub">Jam Set Up, Planned DT &amp; Unplanned DT per <span x-text="periodLabel()"></span> (batang bertumpuk)<span x-show="tp.process" x-text="' · mesin ' + perfLabel(tp.process)"></span></div>
+                <select class="input !h-8 w-[170px] text-[13px]" x-model="tp.process" @change="loadDtType()" aria-label="Jenis mesin grafik Planned vs Unplanned DT">
+                    <option value="">Ikut filter di atas</option>
+                    <template x-for="(name, key) in cfg.perfProcesses" :key="key"><option :value="key" x-text="name"></option></template>
+                </select>
+            </div>
+            <div id="ch-downtime-type" class="mt-2 min-h-[300px]"></div>
+        </div>
         <div class="card card-pad">
+            <div class="card-title flex items-center gap-1">Ringkasan tipe DT
+            <x-info-tip>
+                <ul>
+                    <li><b>% jam kerja</b> = jam tipe itu ÷ total jam kerja × 100</li>
+                    <li><b>% total DT</b> = jam tipe itu ÷ (Set Up + Planned + Unplanned) × 100</li>
+                </ul>
+            </x-info-tip>
+            </div>
+            <div class="card-sub">Total periode terpilih<span x-show="tp.process" x-text="' · mesin ' + perfLabel(tp.process)"></span> · jam kerja <span x-text="dtTypeData() ? num(dtTypeData().working_hours, 0) + ' jam' : '-'"></span></div>
+            <div class="mt-3 grid gap-2.5">
+                <template x-for="s in (dtTypeData()?.series || [])" :key="s.key">
+                    <div class="dt-type-row">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="flex items-center gap-2 text-[13px] font-medium"><span class="dt-dot" :style="'background:' + dtTypeColor(s.key)"></span><span x-text="s.name"></span></span>
+                            <span class="text-[13px] font-semibold tabular-nums" x-text="num(s.hours, 1) + ' jam'"></span>
+                        </div>
+                        <div class="pro-bar mt-1.5"><span :style="'width:' + Math.min(100, dtTypeShare(s)) + '%;background:' + dtTypeColor(s.key)"></span></div>
+                        <div class="mt-1 text-[12px] flex justify-between" style="color:var(--muted)">
+                            <span x-text="pct(s.pct) + ' jam kerja'"></span>
+                            <span x-text="pct(dtTypeShare(s)) + ' total DT'"></span>
+                        </div>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-3">
+        <div class="card card-pad perf-section" :class="full === 'ch-downtime-pareto' && 'perf-full'">
             <div class="card-title flex items-center gap-1">Pareto downtime · 10 kolom DT teratas
             <x-info-tip>
                 <ul>
@@ -332,11 +417,12 @@
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
+            @include('dashboard._full_btn', ['id' => 'ch-downtime-pareto'])
             </div>
             <div class="card-sub">Jam downtime · % share · kum = % kumulatif · <b>klik batang</b> untuk lihat mesinnya</div>
             <div id="ch-downtime-pareto" class="mt-2 min-h-[340px] cursor-pointer"></div>
         </div>
-        <div class="card card-pad">
+        <div class="card card-pad perf-section" :class="full === 'ch-downtime-freq' && 'perf-full'">
             <div class="card-title flex items-center gap-1">Paling sering terjadi · 10 kolom DT teratas
             <x-info-tip>
                 <ul>
@@ -346,6 +432,7 @@
                 </ul>
                 <div class="info-src">Sumber: data produksi hasil import Excel (sheet DT), sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
             </x-info-tip>
+            @include('dashboard._full_btn', ['id' => 'ch-downtime-freq'])
             </div>
             <div class="card-sub">Masalah yang paling sering muncul walau menitnya kecil · <b>klik batang</b> untuk rinciannya</div>
             <div id="ch-downtime-freq" class="mt-2 min-h-[340px] cursor-pointer"></div>
@@ -353,6 +440,70 @@
     </div>
 
     @include('dashboard._downtime_detail', ['anchor' => 'pareto', 's' => 'dt'])
+
+    {{-- ===================== TOTAL JAM DOWNTIME TERTINGGI PER JENIS MESIN ===================== --}}
+    <div class="card card-pad perf-section" :class="full === 'ch-downtime-top' && 'perf-full'">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+                <div class="card-title flex items-center gap-1">Total jam downtime tertinggi <span x-text="tt.data ? tt.data.label : ''"></span> <span x-text="tt.data ? monthRangeLabel(tt.data.from, tt.data.to) : ''"></span>
+                    <x-info-tip>
+                        <ul>
+                            <li>10 kolom DT dengan total jam terbesar dalam rentang bulan, <b>tanpa Set Up</b></li>
+                            <li>Batang = jam per bulan; di bawah nama DT tertulis tipenya (Planned / Unplanned DT)</li>
+                            <li>Filter grafik ini terpisah dari filter di atas (jenis mesin &amp; bulan sendiri)</li>
+                        </ul>
+                        <div class="info-src">Sumber: data produksi hasil import Excel (sheet DT).</div>
+                    </x-info-tip>
+                </div>
+                <div class="card-sub">Jam downtime per bulan, urut dari total terbesar · tabel angka di bawah grafik</div>
+            </div>
+            <div class="flex flex-wrap items-end gap-2">
+                <div>
+                    <label class="label" for="tt-process">Jenis mesin</label>
+                    <select id="tt-process" class="input !h-9 w-[150px]" x-model="tt.process" @change="loadTop()">
+                        <template x-for="(name, key) in cfg.perfProcesses" :key="key"><option :value="key" x-text="name" :selected="key === tt.process"></option></template>
+                    </select>
+                </div>
+                <div>
+                    <label class="label" for="tt-from">Dari bulan</label>
+                    <input id="tt-from" type="month" class="input !h-9 w-[150px]" x-model="tt.from" @change="loadTop()">
+                </div>
+                <div>
+                    <label class="label" for="tt-to">Sampai bulan</label>
+                    <input id="tt-to" type="month" class="input !h-9 w-[150px]" x-model="tt.to" @change="loadTop()">
+                </div>
+                @include('dashboard._full_btn', ['id' => 'ch-downtime-top', 'class' => 'self-end'])
+            </div>
+        </div>
+        <div id="ch-downtime-top" class="mt-2 min-h-[360px]"></div>
+        <div class="overflow-x-auto mt-1" x-show="tt.data?.reasons.length">
+            <table class="tbl tbl-striped tbl-compact tt-table">
+                <thead>
+                    <tr>
+                        <th class="tt-corner"></th>
+                        <template x-for="g in topTypeGroups()" :key="g.start"><th class="text-center tt-type" :colspan="g.span" :class="'tt-' + g.type" x-text="g.label"></th></template>
+                    </tr>
+                    <tr>
+                        <th></th>
+                        <template x-for="r in (tt.data?.reasons || [])" :key="r.name"><th class="text-center !whitespace-normal min-w-[90px]" x-text="r.name"></th></template>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="(m, mi) in (tt.data?.months || [])" :key="m">
+                        <tr>
+                            <td class="font-medium"><span class="dt-dot inline-block mr-1.5 align-middle" :style="'background:' + topMonthColor(mi)"></span><span x-text="monthShort(m)"></span></td>
+                            <template x-for="r in tt.data.reasons" :key="r.name"><td class="text-center tabular-nums" x-text="num(r.data[mi], 0)"></td></template>
+                        </tr>
+                    </template>
+                    <tr class="perf-total">
+                        <td>Total</td>
+                        <template x-for="r in (tt.data?.reasons || [])" :key="r.name"><td class="text-center tabular-nums" x-text="num(r.hours, 0)"></td></template>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
 
     {{-- ===================== EVALUASI DOWNTIME ===================== --}}
     <div class="card flex flex-col">
@@ -383,7 +534,7 @@
         </div>
         <div class="px-4 pb-3 grid grid-cols-1 sm:grid-cols-3 gap-2" x-show="d">
             <template x-for="t in evalHighlights()" :key="t.key">
-                <button type="button" class="ev-high" :style="'--tone:' + t.tone" @click="t.row && openEval(t.row)" :disabled="!t.row">
+                <button type="button" class="ev-high" @click="t.row && openEval(t.row)" :disabled="!t.row">
                     <span class="ev-high-label" x-text="t.label"></span>
                     <span class="ev-high-name" x-text="t.row ? t.row.name : '—'"></span>
                     <span class="ev-high-sub" x-text="t.row ? t.text(t.row) : 'Tidak ada data'"></span>
@@ -405,7 +556,7 @@
                     <tr class="cursor-pointer" @click="openEval(r)" title="Klik untuk rincian mesin & catatan">
                         <td class="min-w-[180px]">
                             <div class="font-medium" x-text="r.name"></div>
-                            <span class="chip !text-[11px] mt-0.5" :class="r.category_key === 'setup' ? 'chip-warn' : 'chip-crit'" x-text="r.category"></span>
+                            <span class="chip !text-[11px] mt-0.5" :class="{ setup: 'chip-warn', planned: 'chip-info', unplanned: 'chip-crit' }[r.dt_type] || 'chip-crit'" x-text="{ setup: 'Set Up', planned: 'Planned DT', unplanned: 'Unplanned DT' }[r.dt_type] || r.category"></span>
                         </td>
                         <td class="num font-semibold" x-text="num(r.hours, 1)"></td>
                         <td class="num" x-text="num(r.occurrences) + '×'"></td>
@@ -427,32 +578,6 @@
     </div>
 
     @include('dashboard._downtime_detail', ['anchor' => 'eval', 's' => 'dt'])
-
-    {{-- ===================== CUTTING TIME PER MESIN ===================== --}}
-    <div class="card card-pad">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-            <div>
-                <div class="card-title flex items-center gap-1">Cutting time % per mesin
-            <x-info-tip>
-                <ul>
-                    <li><b>Cutting time %</b> = Cutting time ÷ Jam kerja × 100, per mesin</li>
-                    <li>Warna: hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75%</li>
-                    <li><b>Garis putus-putus / Rata-rata</b> = Cutting time ÷ Jam kerja semua mesin</li>
-                </ul>
-                <div class="info-src">Sumber: data produksi hasil import Excel, sesuai filter periode, shift, gudang, area &amp; mesin yang sedang dipilih.</div>
-            </x-info-tip>
-            </div>
-                <div class="card-sub">Cutting time ÷ jam kerja per mesin · hijau ≥ 85%, kuning ≥ 75%, merah &lt; 75% · garis putus-putus = rata-rata · rincian downtime semua mesin terfilter ada di bawah, <b>klik batang</b> untuk rincian satu mesin</div>
-            </div>
-            <div class="text-right" x-show="d">
-                <div class="text-[11.5px]" style="color:var(--muted)">Rata-rata</div>
-                <div class="text-[20px] font-semibold leading-tight" x-text="pct(d?.kpi.cutting_pct)"></div>
-            </div>
-        </div>
-        <div id="ch-cutting-machine" class="mt-2 min-h-[340px] cursor-pointer"></div>
-    </div>
-
-    @include('dashboard._downtime_detail', ['anchor' => 'machine', 's' => 'dm'])
     @endif
 
 </div>

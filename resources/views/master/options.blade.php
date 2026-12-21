@@ -33,7 +33,7 @@
                 </div>
                 <div class="flex flex-wrap gap-1.5 mt-2">
                     @foreach ($form['groups'] as $g)
-                        <a href="{{ route('master.options.index', ['group' => $g]) }}"
+                        <a href="{{ route($key === 'rekapan' ? 'master.downtimes.index' : 'master.options.index', ['group' => $g]) }}"
                            class="chip !h-auto min-h-7 py-1 !text-[12px] whitespace-normal text-left {{ $g === $group ? 'chip-info !font-semibold' : 'chip-muted hover:bg-[var(--hover)]' }}"
                            @if ($g === $group) aria-current="page" @endif>{{ FormOption::GROUPS[$g] }} <span style="color:var(--muted)">{{ $groupCounts[$g] ?? 0 }}</span></a>
                     @endforeach
