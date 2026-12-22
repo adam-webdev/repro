@@ -6,6 +6,7 @@ use App\Models\Area;
 use App\Models\Customer;
 use App\Models\Machine;
 use App\Models\ProductionSchedule;
+use App\Models\ScheduleImport;
 use App\Models\ScheduleProStatus;
 use App\Services\Export\ScheduleExport;
 use App\Services\ScheduleService;
@@ -14,6 +15,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -81,18 +83,53 @@ class ScheduleController extends Controller
         ]);
         $file = $request->file('file');
         @set_time_limit(300);
+        // file disimpan untuk riwayat import (bisa diunduh ulang), baik tersimpan maupun ditolak
+        $safe = preg_replace('/[^A-Za-z0-9._-]/', '_', $file->getClientOriginalName());
+        $history = [
+            'user_id' => $request->user()->id,
+            'file_name' => $file->getClientOriginalName(),
+            'file_path' => $file->storeAs('schedule-imports', now()->format('Ymd_His').'_'.$safe, 'local') ?: null,
+        ];
         $parsed = $this->service->parse($file->getRealPath());
         if ($parsed['errors']) {
+            ScheduleImport::create($history + ['status' => 'failed', 'messages' => $parsed['errors']]);
+
             return back()->with('importErrors', $parsed['errors'])->with('importFile', $file->getClientOriginalName());
         }
-        $result = $this->service->import($parsed['rows'], $request->user(), $file->getClientOriginalName());
+        try {
+            $result = $this->service->import($parsed['rows'], $request->user(), $file->getClientOriginalName());
+        } catch (ValidationException $e) {
+            ScheduleImport::create($history + ['status' => 'failed', 'messages' => collect($e->errors())->flatten()->all()]);
+
+            throw $e;
+        }
         $first = $parsed['dates'][0];
         $last = end($parsed['dates']);
+        ScheduleImport::create($history + [
+            'status' => 'done', 'date_from' => $first, 'date_to' => $last,
+            'rows_imported' => $result['inserted'], 'rows_replaced' => $result['replaced'], 'messages' => $parsed['warnings'],
+        ]);
 
         return redirect()->route('schedules.index', ['from' => $first, 'to' => $last])->with('success',
             'Schedule '.Carbon::parse($first)->format('d/m/Y').($first !== $last ? ' – '.Carbon::parse($last)->format('d/m/Y') : '')
             .' tersimpan: '.$result['inserted'].' baris'.($result['replaced'] ? ', menggantikan '.$result['replaced'].' baris lama tanggal yang sama' : '').'.')
             ->with('importWarnings', $parsed['warnings']);
+    }
+
+    /** Riwayat import schedule: siapa, kapan, file apa, tanggal & jumlah baris, pesan error / peringatan. */
+    public function imports(): View
+    {
+        return view('schedules.imports', [
+            'imports' => ScheduleImport::with('user:id,name,employee_id')->latest()->latest('id')->paginate(20),
+        ]);
+    }
+
+    /** Unduh ulang file schedule yang pernah diimport. */
+    public function importFile(ScheduleImport $scheduleImport): StreamedResponse
+    {
+        abort_unless($scheduleImport->file_path && Storage::disk('local')->exists($scheduleImport->file_path), 404);
+
+        return Storage::disk('local')->download($scheduleImport->file_path, $scheduleImport->file_name);
     }
 
     public function store(Request $request): RedirectResponse

@@ -79,6 +79,8 @@ Route::middleware(['auth', 'role'])->group(function () {
     Route::middleware('role:produksi')->group(function () {
         Route::get('/schedules/export', [ScheduleController::class, 'export'])->name('schedules.export');
         Route::post('/schedules/import', [ScheduleController::class, 'import'])->name('schedules.import');
+        Route::get('/schedules/imports', [ScheduleController::class, 'imports'])->name('schedules.imports');
+        Route::get('/schedules/imports/{scheduleImport}/file', [ScheduleController::class, 'importFile'])->name('schedules.imports.file');
         Route::post('/schedules', [ScheduleController::class, 'store'])->name('schedules.store');
         Route::post('/schedules/status', [ScheduleController::class, 'status'])->name('schedules.status');
         Route::put('/schedules/{schedule}', [ScheduleController::class, 'update'])->name('schedules.update');

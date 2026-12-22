@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\DB;
  *  - production_forms (form_date, shift) + production_form_items (mesin, start jam & qty planning, waktu kerja,
  *    std output, OK / Reject (= NG) / NC) — Form Rekapan
  *  - production_form_problems (kind setup|bongkar|dt, menit) — 1 baris = 1 kejadian (FREQ); Bongkar masuk kelompok Set Up
+ *  - production_schedules (jadwal PPIC): qty planning hari PRO yang belum punya planning di Form Rekapan, supaya
+ *    planning tetap tampil walau karu belum mulai input (hanya tampilan semua shift; jadwal tidak dibagi per shift)
  *
  * Cutting time = waktu kerja − (Downtime + Set Up + Bongkar), dihitung per PRO (bukan isian cutting time karu).
  *  - machines (type = grup mesin dari awalan kode, area, target_efficiency, daily_target_pcs)
@@ -164,7 +166,7 @@ class MonitoringDailyService
         return $stdPcs > 0 ? round($pcsWithStd / $stdPcs * 100, 1) : null;
     }
 
-    /** PRODUCTIVITY (%) = total pcs ÷ qty planning (Form Rekapan) × 100. */
+    /** PRODUCTIVITY (%) = total pcs ÷ qty planning (Form Rekapan, atau jadwal PPIC bila karu belum mengisi) × 100. */
     public static function productivity(float $pcs, float $plannedQty): ?float
     {
         return $plannedQty > 0 ? round($pcs / $plannedQty * 100, 1) : null;
@@ -295,8 +297,19 @@ class MonitoringDailyService
         ]);
     }
 
-    /** Planning dari Form Rekapan: start jam & qty planning per PRO (satu baris item = satu pekerjaan). */
+    /**
+     * Planning per PRO: dari Form Rekapan (start jam & qty planning yang diisi karu), ditambah jadwal PPIC untuk PRO
+     * yang belum ada planning-nya di Form Rekapan pada tanggal & mesin itu.
+     */
     private function planning(string $from, string $to, array $f): Collection
+    {
+        $karu = $this->karuPlanning($from, $to, $f);
+
+        return $f['shift'] ? $karu : $karu->concat($this->schedulePlanning($from, $to, $f, $karu))->values();
+    }
+
+    /** Planning dari Form Rekapan: start jam & qty planning per PRO (satu baris item = satu pekerjaan). */
+    private function karuPlanning(string $from, string $to, array $f): Collection
     {
         return DB::table('production_form_items as i')
             ->join('production_forms as f', 'f.id', '=', 'i.production_form_id')
@@ -321,7 +334,54 @@ class MonitoringDailyService
                 'target_efficiency' => $r->target_efficiency !== null ? (float) $r->target_efficiency : null,
                 'start' => $r->planned_start ? substr((string) $r->planned_start, 0, 5) : null,
                 'qty' => (int) $r->qty,
+                'order_no' => $r->order_no,
             ]);
+    }
+
+    /**
+     * Planning dari jadwal PPIC (qty planning hari, atau planning pcs bila tidak ada) untuk PRO yang belum ada planning-nya
+     * di Form Rekapan pada tanggal & mesin yang sama. PRO yang di-Cancel supervisor tidak dihitung.
+     *
+     * @param  Collection<int, object>  $karu
+     */
+    private function schedulePlanning(string $from, string $to, array $f, Collection $karu): Collection
+    {
+        $taken = $karu->filter(fn ($p) => $p->order_no)->map(fn ($p) => $p->date.'|'.$p->machine_id.'|'.self::proKey($p->order_no))->flip();
+
+        return DB::table('production_schedules as s')
+            ->join('machines as m', 'm.id', '=', 's.machine_id')
+            ->whereBetween('s.schedule_date', [$from, $to])
+            ->where(fn ($q) => $q->whereNotNull('s.daily_planned_qty')->orWhereNotNull('s.planned_qty'))
+            ->where(fn ($q) => $q->whereNull('s.order_no')
+                ->orWhereNotIn('s.order_no', DB::table('schedule_pro_statuses')->where('status', 'cancel')->select('order_no')))
+            ->when($f['groups'], fn ($q) => $q->whereIn('m.type', $f['groups']))
+            ->when($f['area_id'], fn ($q) => $q->where('m.area_id', $f['area_id']))
+            ->select('s.id', 's.schedule_date', 's.order_no', 's.machine_id', 'm.code', 'm.target_efficiency', 's.start_at', 's.daily_planned_qty', 's.planned_qty')
+            ->orderBy('s.schedule_date')->orderBy('s.id')
+            ->get()
+            ->map(function ($r) {
+                $date = substr((string) $r->schedule_date, 0, 10);
+
+                return (object) [
+                    'date' => $date,
+                    'machine_id' => (int) $r->machine_id,
+                    'code' => $r->code,
+                    'target_efficiency' => $r->target_efficiency !== null ? (float) $r->target_efficiency : null,
+                    'start' => $r->start_at && substr((string) $r->start_at, 0, 10) === $date ? substr((string) $r->start_at, 11, 5) : null,
+                    'qty' => (int) ($r->daily_planned_qty ?? $r->planned_qty),
+                    'order_no' => $r->order_no,
+                ];
+            })
+            ->reject(fn ($p) => $p->order_no && $taken->has($p->date.'|'.$p->machine_id.'|'.self::proKey($p->order_no)))
+            ->values();
+    }
+
+    /** Kunci pencocokan PRO: 6 digit terakhir, karena karu kadang menulis PRO tanpa awalan 500000. */
+    private static function proKey(string $orderNo): string
+    {
+        $digits = preg_replace('/\D/', '', $orderNo);
+
+        return $digits !== '' ? substr($digits, -6) : strtoupper(trim($orderNo));
     }
 
     // ---------------------------------------------------------------- blok

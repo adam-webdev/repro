@@ -49,6 +49,7 @@
                     <div class="card-sub">File Excel schedule (.xlsm / .xlsx) dengan sheet <b>DATA</b> seperti template. Schedule terakhir: <b>{{ $lastDate ? \Carbon\Carbon::parse($lastDate)->translatedFormat('d M Y') : 'belum ada' }}</b>.</div>
                 </div>
                 <button type="button" class="btn" @click="open = !open"><x-icon name="upload" :size="16" /><span x-text="open ? 'Tutup' : 'Upload schedule'"></span></button>
+                <a href="{{ route('schedules.imports') }}" class="btn"><x-icon name="history" :size="16" />Riwayat import</a>
                 <button type="button" class="btn btn-primary" @click="openNew()"><x-icon name="plus" :size="16" />Tambah PRO</button>
             </div>
             <form x-show="open" x-cloak method="POST" action="{{ route('schedules.import') }}" enctype="multipart/form-data" class="mt-3 pt-3 border-t grid gap-3 lg:grid-cols-[1fr_auto] items-start"

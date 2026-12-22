@@ -7,6 +7,7 @@ use App\Models\Customer;
 use App\Models\Machine;
 use App\Models\ProductionForm;
 use App\Models\ProductionSchedule;
+use App\Models\ScheduleImport;
 use App\Models\ScheduleProStatus;
 use App\Models\User;
 use App\Services\ScheduleService;
@@ -15,6 +16,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use OpenSpout\Common\Entity\Row;
 use OpenSpout\Writer\XLSX\Writer;
@@ -414,6 +416,34 @@ class ScheduleTest extends TestCase
         $this->assertSame([150, '40/20', null, null, 60, '32/32', null, null], [mb_strlen($rows[0]->customer->name), $rows[0]->diameter_mm, $rows[1]->diameter_mm, $rows[1]->planned_qty,
             mb_strlen($rows[2]->material_code), $rows[2]->diameter_mm, $rows[3]->diameter_mm, $rows[3]->start_at]);
         $this->assertStringStartsWith('32/32 × ', $rows[2]->dimensionText());
+    }
+
+    public function test_every_schedule_upload_is_kept_in_the_import_history_with_its_file_for_supervisors_only(): void
+    {
+        Storage::fake('local');
+        $spv = $this->supervisor();
+        $this->actingAs($spv)->post('/schedules/import', ['file' => $this->scheduleFile([
+            $this->row(46357, 'CUTP-501', 500000451041, 'RINNAI', null, null, 100),
+            $this->row(46358, 'CUTP-501', 500000451041, 'RINNAI', null, null, 100),
+        ], 'SCHEDULE HAVEN DES.xlsm')])->assertSessionHas('success');
+        $this->travel(1)->minutes();
+        $broken = tempnam(sys_get_temp_dir(), 'sch');
+        file_put_contents($broken, 'bukan file excel');
+        $this->actingAs($spv)->post('/schedules/import', ['file' => new UploadedFile($broken, 'rusak.xlsx', null, null, true)])->assertSessionHas('importErrors');
+
+        [$failed, $done] = ScheduleImport::orderByDesc('id')->get()->all();
+        $this->assertSame(['SCHEDULE HAVEN DES.xlsm', 'done', '2026-12-01', '2026-12-02', 2, 0, $spv->id],
+            [$done->file_name, $done->status, $done->date_from->toDateString(), $done->date_to->toDateString(), $done->rows_imported, $done->rows_replaced, $done->user_id]);
+        $this->assertSame(['rusak.xlsx', 'failed', ['File tidak bisa dibaca sebagai Excel. Simpan ulang file dari Excel sebagai .xlsx / .xlsm lalu import lagi.']],
+            [$failed->file_name, $failed->status, $failed->messages]);
+
+        $this->actingAs($spv)->get('/schedules/imports')->assertOk()
+            ->assertSeeInOrder(['rusak.xlsx', 'Ditolak', '1 error', 'SCHEDULE HAVEN DES.xlsm', '01/12/2026 – 02/12/2026', 'Tersimpan']);
+        $this->assertSame('bukan file excel', $this->actingAs($spv)->get(route('schedules.imports.file', $failed))->assertOk()->streamedContent());
+
+        $karu = $this->karu();
+        $this->actingAs($karu)->get('/schedules/imports')->assertForbidden();
+        $this->actingAs($karu)->get(route('schedules.imports.file', $done))->assertForbidden();
     }
 
     public function test_a_file_that_is_not_a_real_excel_workbook_is_rejected_with_a_message(): void

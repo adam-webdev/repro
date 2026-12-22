@@ -111,6 +111,35 @@ class MonitoringDailyTest extends TestCase
         $this->assertSame(900, $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-11-20&shift=2')->json('kpi.planned_qty'));
     }
 
+    public function test_ppic_schedule_planning_shows_before_karu_input_and_gives_way_to_karu_planning(): void
+    {
+        $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);
+        $admin = User::create(['name' => 'Admin', 'username' => 'adm1', 'password' => 'rahasia123', 'role' => 'produksi', 'is_active' => true]);
+        $running = Machine::create(['code' => 'CUTP-501', 'type' => 'CUTP']);
+        $notStarted = Machine::create(['code' => 'CUTP-502', 'type' => 'CUTP']);
+        $schedule = fn (Machine $m, string $pro, ?int $daily, int $total, ?string $start = null) => DB::table('production_schedules')->insert([
+            'schedule_date' => '2026-12-22', 'machine_id' => $m->id, 'order_no' => $pro, 'daily_planned_qty' => $daily, 'planned_qty' => $total,
+            'start_at' => $start, 'source' => 'import', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $schedule($running, '500000454683', 5000, 20000);   // karu sudah input PRO ini (ditulis tanpa awalan 500000): planning karu yang dipakai
+        $schedule($running, '500000454700', null, 1200);    // belum diinput karu: dari jadwal (planning pcs, tanpa qty hari)
+        $schedule($notStarted, '500000454805', 8000, 34824, '2026-12-22 07:30:00'); // mesin belum mulai sama sekali
+        $schedule($notStarted, '500000454999', 3000, 3000); // PRO di-Cancel supervisor: tidak dihitung
+        DB::table('schedule_pro_statuses')->insert(['order_no' => '500000454999', 'status' => 'cancel', 'created_at' => now(), 'updated_at' => now()]);
+        $this->form('2026-12-22', 1, [
+            ['machine_id' => $running->id, 'order_no' => '454683', 'planned_qty' => 4000, 'working_minutes' => 240, 'ok_qty' => 1500],
+        ]);
+
+        $d = $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-12-22')->assertOk()->json();
+
+        $this->assertSame([['CUTP-501', 5200, 1500, null], ['CUTP-502', 8000, 0, '07:30']],
+            array_map(fn ($m) => [$m['code'], $m['planned_qty'], $m['pcs'], $m['planned_start']], $d['machines']));
+        $this->assertSame([13200, 13200], [$d['kpi']['planned_qty'], $d['month']['days'][21]['target']]);
+        // jadwal tidak dibagi per shift: filter shift hanya memakai planning Form Rekapan
+        $shift1 = $this->actingAs($admin)->getJson('/forms/monitoring/data?date=2026-12-22&shift=1')->json();
+        $this->assertSame([['CUTP-501', 4000]], array_map(fn ($m) => [$m['code'], $m['planned_qty']], $shift1['machines']));
+    }
+
     public function test_monitoring_daily_numbers_come_from_karu_production_forms(): void
     {
         $this->karu = User::create(['name' => 'Karu', 'username' => 'karu1', 'password' => 'rahasia123', 'role' => 'karu', 'is_active' => true]);

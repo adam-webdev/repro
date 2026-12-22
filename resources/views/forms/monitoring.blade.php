@@ -1,5 +1,5 @@
 <x-layouts.app title="Monitoring Karu">
-{{-- Monitoring Daily: dari Form Rekapan karu (termasuk planning) — App\Services\MonitoringDailyService. --}}
+{{-- Monitoring Daily: dari Form Rekapan karu (termasuk planning) + planning jadwal PPIC yang belum diisi karu — App\Services\MonitoringDailyService. --}}
 <div x-data="monitoringDaily(@js([
         'filters' => $filters,
         'endpoint' => route('forms.monitoring.data'),
@@ -58,7 +58,7 @@
         <button class="btn" @click="reset()" x-show="isFiltered()" x-cloak>Reset</button>
         <div class="ml-auto text-[12px]" style="color:var(--muted)">
             <span x-show="loading">Memuat…</span>
-            <span x-show="!loading">Sumber: Form Rekapan karu</span>
+            <span x-show="!loading">Sumber: Form Rekapan karu &amp; jadwal PPIC</span>
         </div>
     </div>
 
@@ -148,7 +148,7 @@
                             <li><b>Planning</b> (batang) = jumlah Qty planning semua PRO di mesin itu (pcs)</li>
                             <li><b>Actual / Planning %</b> (garis) = Actual ÷ Planning × 100. Titik hijau ≥ 100%, kuning 90–99%, merah &lt; 90%.</li>
                         </ul>
-                        <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih) — isian Qty planning dan Hasil OK / Reject / NC.</div>
+                        <div class="info-src">Sumber: Form Rekapan karu pada tanggal &amp; shift yang sedang difilter (grup mesin bila dipilih) — isian Qty planning dan Hasil OK / Reject / NC. PRO di jadwal PPIC yang belum diisi karu tetap tampil dengan qty planning hari dari jadwal (actual 0 sampai karu input); khusus tampilan semua shift, karena jadwal tidak dibagi per shift.</div>
                     </x-info-tip>
                         <button type="button" class="md-full-btn" @click="toggleFull('ch-md-eff')" :title="full === 'ch-md-eff' ? 'Kecilkan (Esc)' : 'Perbesar grafik'" :aria-label="full === 'ch-md-eff' ? 'Kecilkan grafik' : 'Perbesar grafik ke layar penuh'">
                             <x-icon name="maximize-2" :size="16" x-show="full !== 'ch-md-eff'" /><x-icon name="minimize-2" :size="16" x-show="full === 'ch-md-eff'" x-cloak />
@@ -339,7 +339,7 @@
                 </div>
             </template>
             <div class="md-tile w-full text-center text-[13px]" style="color:var(--md-muted)" x-show="d && !d.machines.length">
-                Belum ada Form Rekapan karu untuk tanggal & grup ini.
+                Belum ada Form Rekapan karu atau jadwal PPIC untuk tanggal & grup ini.
             </div>
         </div>
 
